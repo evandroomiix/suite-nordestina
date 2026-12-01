@@ -35,11 +35,36 @@ def get_desktop_paths():
             paths.append(p5)
     return paths
 
-def get_apps_root_dir():
-    """Diretório central onde os projetos completos ficam instalados."""
+def get_lojas_root_dir():
+    """Diretório raiz centralizado em %LOCALAPPDATA%\\LojasNordestina."""
     local_app_data = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    root_dir = os.path.join(local_app_data, "EmpresaApps")
+    root_dir = os.path.join(local_app_data, "LojasNordestina")
     os.makedirs(root_dir, exist_ok=True)
+    return root_dir
+
+def get_suite_install_dir():
+    """Diretório fixo onde o executável da Suíte fica instalado."""
+    suite_dir = os.path.join(get_lojas_root_dir(), "Suite")
+    os.makedirs(suite_dir, exist_ok=True)
+    return suite_dir
+
+def get_apps_root_dir():
+    """Diretório central onde os projetos completos ficam instalados (%LOCALAPPDATA%\\LojasNordestina\\Apps)."""
+    root_dir = os.path.join(get_lojas_root_dir(), "Apps")
+    os.makedirs(root_dir, exist_ok=True)
+
+    # Migra apps legados de %LOCALAPPDATA%\EmpresaApps se existirem
+    local_app_data = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    legacy_dir = os.path.join(local_app_data, "EmpresaApps")
+    if os.path.exists(legacy_dir):
+        try:
+            for item in os.listdir(legacy_dir):
+                src = os.path.join(legacy_dir, item)
+                dst = os.path.join(root_dir, item)
+                if os.path.isdir(src) and not os.path.exists(dst):
+                    shutil.copytree(src, dst)
+        except Exception:
+            pass
     return root_dir
 
 def get_project_install_dir(project_id):
@@ -179,38 +204,112 @@ def create_desktop_shortcut(target_exe_path, shortcut_name, arguments="", icon_p
         print(f"Erro ao criar atalho na área de trabalho: {e}")
         return None
 
+def _sync_suite_icon(suite_dir):
+    """Garante que o ícone oficial esteja salvo na pasta da Suíte para o atalho nunca perder o ícone."""
+    dst_icon = os.path.join(suite_dir, "app_icon.ico")
+    base_dir = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+    src_icon = os.path.join(base_dir, "assets", "app_icon.ico")
+    if os.path.exists(src_icon):
+        try:
+            shutil.copy2(src_icon, dst_icon)
+        except Exception:
+            pass
+    return dst_icon if os.path.exists(dst_icon) else ""
+
+def ensure_suite_installed():
+    """
+    Se o executável compilado for aberto fora de %LOCALAPPDATA%\\LojasNordestina\\Suite,
+    instala-se automaticamente lá, cria o atalho apontando para a pasta fixa e reinicia de lá.
+    Retorna True se o processo atual deve encerrar (pois já relançou da pasta fixa).
+    """
+    if not getattr(sys, 'frozen', False):
+        return False
+
+    suite_dir = get_suite_install_dir()
+    target_exe = os.path.join(suite_dir, "NordestinaAppSuite.exe")
+    current_exe = os.path.abspath(sys.executable)
+
+    # Limpa eventual arquivo .old de atualização anterior
+    old_exe = target_exe + ".old"
+    if os.path.exists(old_exe):
+        try:
+            os.remove(old_exe)
+        except Exception:
+            pass
+
+    if os.path.normcase(current_exe) == os.path.normcase(os.path.abspath(target_exe)):
+        _sync_suite_icon(suite_dir)
+        return False
+
+    try:
+        if os.path.exists(target_exe):
+            try:
+                shutil.copy2(current_exe, target_exe)
+            except PermissionError:
+                # Se houver outra instância rodando, renomeia o .exe antigo (permitido no Windows)
+                try:
+                    os.replace(target_exe, old_exe)
+                except Exception:
+                    pass
+                shutil.copy2(current_exe, target_exe)
+        else:
+            shutil.copy2(current_exe, target_exe)
+
+        icon_path = _sync_suite_icon(suite_dir)
+        create_desktop_shortcut(
+            target_exe_path=target_exe,
+            shortcut_name="NORDESTINA APP SUITE",
+            arguments="",
+            icon_path=icon_path,
+            working_dir=suite_dir
+        )
+        subprocess.Popen([target_exe], cwd=suite_dir)
+        return True
+    except Exception as e:
+        print(f"Erro na auto-instalação da Suíte: {e}")
+        return False
+
 def install_launcher_desktop_shortcut():
     """
     Cria ou atualiza o atalho do Launcher na Área de Trabalho com o nome 'NORDESTINA APP SUITE'
-    e o ícone oficial da empresa.
+    apontando sempre para a pasta fixa em %LOCALAPPDATA%\\LojasNordestina\\Suite.
     """
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    icon_path = os.path.join(base_dir, "assets", "app_icon.ico")
 
-    # 1. Se estiver rodando como executável compilado (.exe)
+    # 1. Se estiver rodando como executável compilado (.exe), aponta sempre para a pasta fixa
     if getattr(sys, 'frozen', False):
-        target = sys.executable
+        suite_dir = get_suite_install_dir()
+        target = os.path.join(suite_dir, "NordestinaAppSuite.exe")
+        if not os.path.exists(target):
+            target = sys.executable
+        icon_path = _sync_suite_icon(suite_dir)
+        return create_desktop_shortcut(
+            target_exe_path=target,
+            shortcut_name="NORDESTINA APP SUITE",
+            arguments="",
+            icon_path=icon_path,
+            working_dir=suite_dir
+        )
+
+    icon_path = os.path.join(base_dir, "assets", "app_icon.ico")
+    # 2. Se existe o executável standalone compilado em dist
+    standalone_exe = os.path.join(base_dir, "dist", "NordestinaAppSuite.exe")
+    if os.path.exists(standalone_exe):
+        target = standalone_exe
         arguments = ""
     else:
-        # 2. Se existe o executável standalone compilado em dist
-        standalone_exe = os.path.join(base_dir, "dist", "NordestinaAppSuite.exe")
-        if os.path.exists(standalone_exe):
-            target = standalone_exe
-            arguments = ""
+        # 3. Rodando via interpretador python
+        alias_pythonw = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps", "pythonw.exe")
+        if os.path.exists(alias_pythonw):
+            target = alias_pythonw
+        elif shutil.which("pyw.exe"):
+            target = shutil.which("pyw.exe")
+        elif shutil.which("pythonw.exe"):
+            target = shutil.which("pythonw.exe")
         else:
-            # 3. Rodando via interpretador python
-            # Evita o caminho restrito C:\Program Files\WindowsApps usando o App Execution Alias público
-            alias_pythonw = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps", "pythonw.exe")
-            if os.path.exists(alias_pythonw):
-                target = alias_pythonw
-            elif shutil.which("pyw.exe"):
-                target = shutil.which("pyw.exe")
-            elif shutil.which("pythonw.exe"):
-                target = shutil.which("pythonw.exe")
-            else:
-                target = sys.executable
-            main_file = os.path.join(base_dir, "main.py")
-            arguments = f'"{main_file}"'
+            target = sys.executable
+        main_file = os.path.join(base_dir, "main.py")
+        arguments = f'"{main_file}"'
 
     return create_desktop_shortcut(
         target_exe_path=target,
@@ -355,13 +454,19 @@ set "TARGET_EXE={current_exe}"
 set "NEW_EXE={new_exe_path}"
 set "APP_PID={pid}"
 
-timeout /t 1 /nobreak > nul
+timeout /t 2 /nobreak > nul
 
+set /a TENTATIVAS=0
 :WAIT_PID
+set /a TENTATIVAS+=1
 tasklist /fi "PID eq !APP_PID!" 2>nul | find "!APP_PID!" > nul
 if not errorlevel 1 (
-    timeout /t 1 /nobreak > nul
-    goto WAIT_PID
+    if !TENTATIVAS! GEQ 5 (
+        taskkill /F /PID !APP_PID! > nul 2>&1
+    ) else (
+        timeout /t 1 /nobreak > nul
+        goto WAIT_PID
+    )
 )
 
 :REPLACE_LOOP
@@ -381,11 +486,10 @@ start "" "!TARGET_EXE!"
             with open(updater_bat, "w", encoding="utf-8") as f:
                 f.write(bat_script)
 
-            DETACHED_PROCESS = 0x00000008
             CREATE_NO_WINDOW = 0x08000000
             subprocess.Popen(
                 ["cmd.exe", "/c", updater_bat],
-                creationflags=DETACHED_PROCESS | CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                creationflags=CREATE_NO_WINDOW if sys.platform == "win32" else 0,
                 close_fds=True
             )
             # Encerramento imediato do processo atual
