@@ -16,6 +16,10 @@ import github_service
 import installer_service
 import notifier
 
+# Auto-instala a Suíte em %LOCALAPPDATA%\LojasNordestina\Suite se executada de outra pasta
+if installer_service.ensure_suite_installed():
+    sys.exit(0)
+
 try:
     from version import __version__, __app_name__, __default_repo__
 except ImportError:
@@ -27,7 +31,7 @@ except ImportError:
 _initial_config = config_manager.load_config()
 _initial_appearance = _initial_config.get("appearance_mode", "dark")
 ctk.set_appearance_mode(_initial_appearance)
-ctk.set_default_color_theme("blue")
+ctk.set_default_color_theme("green")
 
 
 class SquareAppCard(ctk.CTkFrame):
@@ -38,9 +42,9 @@ class SquareAppCard(ctk.CTkFrame):
         super().__init__(
             master,
             corner_radius=14,
-            fg_color=("#ffffff", "#1e222b"),
+            fg_color=("#ffffff", "#0D1B15"),
             border_width=1,
-            border_color=("#d0d7de", "#2d3340"),
+            border_color=("#E2E8F0", "#1F3A2E"),
             width=250,
             height=340,
             **kwargs
@@ -61,8 +65,8 @@ class SquareAppCard(ctk.CTkFrame):
         cat_badge = ctk.CTkLabel(
             top_bar,
             text=f" {self.project_data.get('category', 'App')} ",
-            fg_color=("#e1f0ff", "#273244"),
-            text_color=("#0969da", "#79b8ff"),
+            fg_color=("#DCFCE7", "#13261E"),
+            text_color=("#166534", "#34D399"),
             corner_radius=6,
             font=ctk.CTkFont(size=10, weight="bold")
         )
@@ -81,7 +85,7 @@ class SquareAppCard(ctk.CTkFrame):
             self,
             text=self.project_data["name"],
             font=ctk.CTkFont(size=14, weight="bold"),
-            text_color=("#1f2328", "#f0f6fc"),
+            text_color=("#1f2328", "#F0FDF4"),
             wraplength=230,
             justify="center"
         )
@@ -92,7 +96,7 @@ class SquareAppCard(ctk.CTkFrame):
             self,
             text=self.project_data.get("description", ""),
             font=ctk.CTkFont(size=11),
-            text_color=("#57606a", "#8b949e"),
+            text_color=("#64748B", "#94B8A8"),
             wraplength=230,
             justify="center",
             height=32
@@ -149,7 +153,7 @@ class SquareAppCard(ctk.CTkFrame):
                 self,
                 text=f"Novidades: {body_preview}",
                 font=ctk.CTkFont(size=10, slant="italic"),
-                text_color=("#57606a", "#c9d1d9"),
+                text_color=("#64748B", "#c9d1d9"),
                 wraplength=230,
                 justify="center",
                 height=30
@@ -168,8 +172,8 @@ class SquareAppCard(ctk.CTkFrame):
                 self.btn_frame,
                 text="⬇ INSTALAR",
                 font=ctk.CTkFont(size=12, weight="bold"),
-                fg_color="#1f6feb",
-                hover_color="#1857ba",
+                fg_color="#166534",
+                hover_color="#15803D",
                 text_color="#ffffff",
                 height=34,
                 corner_radius=8,
@@ -181,8 +185,8 @@ class SquareAppCard(ctk.CTkFrame):
                 self.btn_frame,
                 text="⚡ ATUALIZAR",
                 font=ctk.CTkFont(size=12, weight="bold"),
-                fg_color="#238636",
-                hover_color="#2ea043",
+                fg_color="#166534",
+                hover_color="#15803D",
                 text_color="#ffffff",
                 height=34,
                 corner_radius=8,
@@ -194,11 +198,11 @@ class SquareAppCard(ctk.CTkFrame):
                 self.btn_frame,
                 text="▶ ABRIR",
                 font=ctk.CTkFont(size=12, weight="bold"),
-                fg_color=("#f3f4f6", "#21262d"),
-                hover_color=("#e5e7eb", "#30363d"),
-                text_color=("#24292f", "#f0f6fc"),
+                fg_color=("#F1F5F9", "#13261E"),
+                hover_color=("#e5e7eb", "#1F3A2E"),
+                text_color=("#24292f", "#F0FDF4"),
                 border_width=1,
-                border_color=("#d0d7de", "#384252"),
+                border_color=("#E2E8F0", "#1F3A2E"),
                 height=34,
                 corner_radius=8,
                 command=lambda: self.on_action("open", self.project_data, self.release_info)
@@ -211,7 +215,7 @@ class SquareAppCard(ctk.CTkFrame):
             self.progress_container,
             text="Iniciando...",
             font=ctk.CTkFont(size=10, weight="bold"),
-            text_color=("#0969da", "#58a6ff"),
+            text_color=("#166534", "#58a6ff"),
             anchor="w"
         )
         self.lbl_progress.pack(fill="x", pady=(0, 2))
@@ -219,7 +223,7 @@ class SquareAppCard(ctk.CTkFrame):
             self.progress_container,
             height=8,
             corner_radius=4,
-            progress_color="#2ea043"
+            progress_color="#15803D"
         )
         self.progress_bar.pack(fill="x")
         self.progress_bar.set(0)
@@ -263,7 +267,7 @@ class ProjectStartupDialog(ctk.CTkToplevel):
         self.geometry("500x260")
         self.resizable(False, False)
         self.attributes("-topmost", True)
-        self.configure(fg_color=("#ffffff", "#161b22"))
+        self.configure(fg_color=("#ffffff", "#0D1B15"))
 
         # Centraliza na janela pai
         try:
@@ -300,7 +304,7 @@ class ProjectStartupDialog(ctk.CTkToplevel):
             titles,
             text=f"Inicializando {self.project_name}",
             font=ctk.CTkFont(size=16, weight="bold"),
-            text_color=("#1f2328", "#f0f6fc"),
+            text_color=("#1f2328", "#F0FDF4"),
             anchor="w"
         )
         lbl_title.pack(fill="x")
@@ -309,7 +313,7 @@ class ProjectStartupDialog(ctk.CTkToplevel):
             titles,
             text="Lojas Nordestina • Procedimento de Inicialização",
             font=ctk.CTkFont(size=11),
-            text_color=("#57606a", "#8b949e"),
+            text_color=("#64748B", "#94B8A8"),
             anchor="w"
         )
         lbl_sub.pack(fill="x")
@@ -319,7 +323,7 @@ class ProjectStartupDialog(ctk.CTkToplevel):
             container,
             text="⏳ Disparando processo seguro e preparando ambiente...",
             font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=("#0969da", "#58a6ff"),
+            text_color=("#166534", "#58a6ff"),
             anchor="w"
         )
         self.lbl_stage.pack(fill="x", pady=(6, 4))
@@ -329,7 +333,7 @@ class ProjectStartupDialog(ctk.CTkToplevel):
             container,
             height=10,
             corner_radius=5,
-            progress_color="#2ea043"
+            progress_color="#15803D"
         )
         self.progress_bar.pack(fill="x", pady=(4, 10))
         self.progress_bar.set(0.12)
@@ -339,7 +343,7 @@ class ProjectStartupDialog(ctk.CTkToplevel):
             container,
             text="💡 O sistema processa uma volumosa base de dados locais e a interface moderna.\nA inicialização leva cerca de 5 a 10 segundos. A tela abrirá automaticamente.",
             font=ctk.CTkFont(size=11),
-            text_color=("#57606a", "#8b949e"),
+            text_color=("#64748B", "#94B8A8"),
             justify="left",
             anchor="w"
         )
@@ -350,9 +354,9 @@ class ProjectStartupDialog(ctk.CTkToplevel):
             container,
             text="Aguardar em Segundo Plano",
             font=ctk.CTkFont(size=11),
-            fg_color=("#eaeef2", "#21262d"),
-            hover_color=("#d0d7de", "#30363d"),
-            text_color=("#24292f", "#f0f6fc"),
+            fg_color=("#F1F5F9", "#13261E"),
+            hover_color=("#E2E8F0", "#1F3A2E"),
+            text_color=("#24292f", "#F0FDF4"),
             height=28,
             corner_radius=6,
             command=self.close_dialog
@@ -433,7 +437,7 @@ class SettingsWindow(ctk.CTkToplevel):
             self.container,
             text="⚙️ Configurações & Preferências",
             font=ctk.CTkFont(size=18, weight="bold"),
-            text_color=("#1f2328", "#f0f6fc")
+            text_color=("#1f2328", "#F0FDF4")
         )
         lbl_title.pack(anchor="w", pady=(0, 6))
 
@@ -441,18 +445,18 @@ class SettingsWindow(ctk.CTkToplevel):
             self.container,
             text="Personalize o comportamento do Launcher ou gerencie as credenciais da empresa.",
             font=ctk.CTkFont(size=12),
-            text_color=("#57606a", "#8b949e")
+            text_color=("#64748B", "#94B8A8")
         ).pack(anchor="w", pady=(0, 16))
 
         # --- SEÇÃO 1: PREFERÊNCIAS GERAIS (Livre para todos os usuários) ---
-        sec1 = ctk.CTkFrame(self.container, fg_color=("#ffffff", "#1e222b"), corner_radius=10, border_width=1, border_color=("#d0d7de", "#2d3340"))
+        sec1 = ctk.CTkFrame(self.container, fg_color=("#ffffff", "#0D1B15"), corner_radius=10, border_width=1, border_color=("#E2E8F0", "#1F3A2E"))
         sec1.pack(fill="x", pady=(0, 20))
 
         sec1_header = ctk.CTkLabel(
             sec1,
             text="🖥️  Preferências do Sistema",
             font=ctk.CTkFont(size=13, weight="bold"),
-            text_color=("#1f2328", "#f0f6fc")
+            text_color=("#1f2328", "#F0FDF4")
         )
         sec1_header.pack(anchor="w", padx=16, pady=(12, 10))
 
@@ -473,16 +477,16 @@ class SettingsWindow(ctk.CTkToplevel):
         btn_desk = ctk.CTkButton(
             sec1,
             text="📌 Criar / Restaurar Atalho na Área de Trabalho",
-            fg_color=("#e1e4e8", "#21262d"),
-            hover_color=("#d0d7de", "#30363d"),
-            text_color=("#1f2328", "#f0f6fc"),
+            fg_color=("#e1e4e8", "#13261E"),
+            hover_color=("#E2E8F0", "#1F3A2E"),
+            text_color=("#1f2328", "#F0FDF4"),
             height=30,
             command=self._create_desktop_shortcut_action
         )
         btn_desk.pack(anchor="w", padx=16, pady=(0, 14))
 
         # --- SEÇÃO 2: ÁREA RESTRITA AO ADMINISTRADOR ---
-        self.admin_card = ctk.CTkFrame(self.container, fg_color=("#ffffff", "#1e222b"), corner_radius=10, border_width=1, border_color=("#d0d7de", "#2d3340"))
+        self.admin_card = ctk.CTkFrame(self.container, fg_color=("#ffffff", "#0D1B15"), corner_radius=10, border_width=1, border_color=("#E2E8F0", "#1F3A2E"))
         self.admin_card.pack(fill="x", pady=(0, 20))
 
         self._render_admin_section()
@@ -495,7 +499,7 @@ class SettingsWindow(ctk.CTkToplevel):
             btn_box,
             text="Fechar",
             fg_color=("#e1e4e8", "#3e4451"),
-            hover_color=("#d0d7de", "#4b5263"),
+            hover_color=("#E2E8F0", "#4b5263"),
             text_color=("#1f2328", "#ffffff"),
             command=self.destroy,
             width=100
@@ -504,8 +508,8 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkButton(
             btn_box,
             text="Salvar Alterações",
-            fg_color="#1f6feb",
-            hover_color="#1857ba",
+            fg_color="#166534",
+            hover_color="#15803D",
             text_color="#ffffff",
             font=ctk.CTkFont(size=12, weight="bold"),
             command=self._save,
@@ -530,7 +534,7 @@ class SettingsWindow(ctk.CTkToplevel):
                 self.admin_card,
                 text="As configurações de GitHub Token, Repositórios privados e controle\nde implantação são restritas aos administradores de TI.",
                 font=ctk.CTkFont(size=11),
-                text_color=("#57606a", "#8b949e"),
+                text_color=("#64748B", "#94B8A8"),
                 justify="left"
             ).pack(anchor="w", padx=16, pady=(0, 12))
 
@@ -544,8 +548,8 @@ class SettingsWindow(ctk.CTkToplevel):
             btn_unlock = ctk.CTkButton(
                 pass_box,
                 text="🔓 Desbloquear",
-                fg_color="#1f6feb",
-                hover_color="#1857ba",
+                fg_color="#166534",
+                hover_color="#15803D",
                 font=ctk.CTkFont(size=12, weight="bold"),
                 command=self._unlock_admin,
                 width=120
@@ -568,9 +572,9 @@ class SettingsWindow(ctk.CTkToplevel):
                 text="Bloquear",
                 width=75,
                 height=24,
-                fg_color=("#e1e4e8", "#21262d"),
-                hover_color=("#d0d7de", "#30363d"),
-                text_color=("#1f2328", "#f0f6fc"),
+                fg_color=("#e1e4e8", "#13261E"),
+                hover_color=("#E2E8F0", "#1F3A2E"),
+                text_color=("#1f2328", "#F0FDF4"),
                 font=ctk.CTkFont(size=10),
                 command=self._lock_admin
             )
@@ -601,8 +605,8 @@ class SettingsWindow(ctk.CTkToplevel):
             btn_test = ctk.CTkButton(
                 self.admin_card,
                 text="🔗 Testar Conexão com GitHub",
-                fg_color=("#0969da", "#1f6feb"),
-                hover_color=("#0854ad", "#1857ba"),
+                fg_color=("#166534", "#166534"),
+                hover_color=("#0854ad", "#15803D"),
                 text_color="#ffffff",
                 height=28,
                 command=self._test_github_connection
@@ -673,6 +677,7 @@ class LauncherApp(ctk.CTk):
         super().__init__()
 
         self.title(f"LOJAS NORDESTINA - NORDESTINA APP SUITE {__version__}")
+        self.configure(fg_color=("#F8FAFC", "#07110D"))
         self.geometry("1200x800")
         self.minsize(860, 620)
 
@@ -737,7 +742,7 @@ class LauncherApp(ctk.CTk):
         self.grid_rowconfigure(2, weight=1)
 
         # 1. Header Principal Estilo ArtCraft
-        header_frame = ctk.CTkFrame(self, height=76, corner_radius=0, fg_color=("#ffffff", "#161b22"))
+        header_frame = ctk.CTkFrame(self, height=76, corner_radius=0, fg_color=("#ffffff", "#0D1B15"))
         header_frame.grid(row=0, column=0, sticky="ew")
         header_frame.grid_columnconfigure(0, weight=1)
 
@@ -769,7 +774,7 @@ class LauncherApp(ctk.CTk):
         title_lbl.pack(side="left")
 
         # Divisor vertical fino (idêntico ao print de referência ArtCraft)
-        divider = ctk.CTkFrame(brand_box, width=1, height=22, fg_color=("#d0d7de", "#30363d"))
+        divider = ctk.CTkFrame(brand_box, width=1, height=22, fg_color=("#E2E8F0", "#1F3A2E"))
         divider.pack(side="left", padx=16)
 
         # Nome da Suite de Aplicativos
@@ -793,18 +798,18 @@ class LauncherApp(ctk.CTk):
             width=90,
             height=34,
             corner_radius=8,
-            fg_color=("#f3f4f6", "#21262d"),
-            hover_color=("#e5e7eb", "#30363d"),
-            text_color=("#1f2328", "#f0f6fc"),
+            fg_color=("#F1F5F9", "#13261E"),
+            hover_color=("#e5e7eb", "#1F3A2E"),
+            text_color=("#1f2328", "#F0FDF4"),
             border_width=1,
-            border_color=("#d0d7de", "#30363d"),
+            border_color=("#E2E8F0", "#1F3A2E"),
             font=ctk.CTkFont(size=12, weight="bold"),
             command=self._toggle_theme
         )
         self.btn_theme.pack(side="left", padx=(0, 12))
 
         # Alternador Cartões / Tabela
-        view_toggle_frame = ctk.CTkFrame(ctrl_box, fg_color=("#eaeef2", "#21262d"), corner_radius=8)
+        view_toggle_frame = ctk.CTkFrame(ctrl_box, fg_color=("#F1F5F9", "#13261E"), corner_radius=8)
         view_toggle_frame.pack(side="left", padx=(0, 14))
 
         self.btn_view_cards = ctk.CTkButton(
@@ -813,9 +818,9 @@ class LauncherApp(ctk.CTk):
             width=85,
             height=30,
             corner_radius=6,
-            fg_color="#1f6feb" if self.config.get("view_mode") == "cards" else "transparent",
-            hover_color="#1857ba",
-            text_color="#ffffff" if self.config.get("view_mode") == "cards" else ("#24292f", "#f0f6fc"),
+            fg_color="#166534" if self.config.get("view_mode") == "cards" else "transparent",
+            hover_color="#15803D",
+            text_color="#ffffff" if self.config.get("view_mode") == "cards" else ("#24292f", "#F0FDF4"),
             font=ctk.CTkFont(size=12, weight="bold"),
             command=lambda: self._set_view_mode("cards")
         )
@@ -827,9 +832,9 @@ class LauncherApp(ctk.CTk):
             width=85,
             height=30,
             corner_radius=6,
-            fg_color="#1f6feb" if self.config.get("view_mode") == "table" else "transparent",
-            hover_color="#1857ba",
-            text_color="#ffffff" if self.config.get("view_mode") == "table" else ("#24292f", "#f0f6fc"),
+            fg_color="#166534" if self.config.get("view_mode") == "table" else "transparent",
+            hover_color="#15803D",
+            text_color="#ffffff" if self.config.get("view_mode") == "table" else ("#24292f", "#F0FDF4"),
             font=ctk.CTkFont(size=12, weight="bold"),
             command=lambda: self._set_view_mode("table")
         )
@@ -842,11 +847,11 @@ class LauncherApp(ctk.CTk):
             width=95,
             height=34,
             corner_radius=8,
-            fg_color=("#f3f4f6", "#21262d"),
-            hover_color=("#e5e7eb", "#30363d"),
-            text_color=("#1f2328", "#f0f6fc"),
+            fg_color=("#F1F5F9", "#13261E"),
+            hover_color=("#e5e7eb", "#1F3A2E"),
+            text_color=("#1f2328", "#F0FDF4"),
             border_width=1,
-            border_color=("#d0d7de", "#30363d"),
+            border_color=("#E2E8F0", "#1F3A2E"),
             font=ctk.CTkFont(size=12, weight="bold"),
             command=self.start_update_check
         )
@@ -859,8 +864,8 @@ class LauncherApp(ctk.CTk):
             width=135,
             height=34,
             corner_radius=8,
-            fg_color="#238636",
-            hover_color="#2ea043",
+            fg_color="#166534",
+            hover_color="#15803D",
             text_color="#ffffff",
             font=ctk.CTkFont(size=12, weight="bold"),
             command=self.update_all_apps
@@ -874,11 +879,11 @@ class LauncherApp(ctk.CTk):
             width=120,
             height=34,
             corner_radius=8,
-            fg_color=("#f3f4f6", "#21262d"),
-            hover_color=("#e5e7eb", "#30363d"),
-            text_color=("#1f2328", "#f0f6fc"),
+            fg_color=("#F1F5F9", "#13261E"),
+            hover_color=("#e5e7eb", "#1F3A2E"),
+            text_color=("#1f2328", "#F0FDF4"),
             border_width=1,
-            border_color=("#d0d7de", "#30363d"),
+            border_color=("#E2E8F0", "#1F3A2E"),
             font=ctk.CTkFont(size=12),
             command=self._open_settings
         )
@@ -914,17 +919,17 @@ class LauncherApp(ctk.CTk):
         self.scroll_frame.grid_columnconfigure(0, weight=1)
 
         # 4. Rodapé
-        footer_frame = ctk.CTkFrame(self, height=36, corner_radius=0, fg_color=("#f0f2f5", "#0d1117"))
+        footer_frame = ctk.CTkFrame(self, height=36, corner_radius=0, fg_color=("#F1F5F9", "#07110D"))
         footer_frame.grid(row=3, column=0, sticky="ew")
 
-        self.lbl_status = ctk.CTkLabel(footer_frame, text="Pronto.", font=ctk.CTkFont(size=11), text_color=("#57606a", "#8b949e"))
+        self.lbl_status = ctk.CTkLabel(footer_frame, text="Pronto.", font=ctk.CTkFont(size=11), text_color=("#64748B", "#94B8A8"))
         self.lbl_status.pack(side="left", padx=25, pady=6)
 
         lbl_version_info = ctk.CTkLabel(
             footer_frame,
             text=f"NORDESTINA APP SUITE {self.config.get('launcher_version', 'v1.0.0')} • Criado por {self.config.get('creator', 'Evandro Magno')}",
             font=ctk.CTkFont(size=11),
-            text_color=("#57606a", "#8b949e")
+            text_color=("#64748B", "#94B8A8")
         )
         lbl_version_info.pack(side="right", padx=25, pady=6)
 
@@ -986,11 +991,11 @@ class LauncherApp(ctk.CTk):
         config_manager.save_config(self.config)
 
         if mode == "cards":
-            self.btn_view_cards.configure(fg_color="#1f6feb", text_color="#ffffff")
-            self.btn_view_table.configure(fg_color="transparent", text_color=("#24292f", "#f0f6fc"))
+            self.btn_view_cards.configure(fg_color="#166534", text_color="#ffffff")
+            self.btn_view_table.configure(fg_color="transparent", text_color=("#24292f", "#F0FDF4"))
         else:
-            self.btn_view_cards.configure(fg_color="transparent", text_color=("#24292f", "#f0f6fc"))
-            self.btn_view_table.configure(fg_color="#1f6feb", text_color="#ffffff")
+            self.btn_view_cards.configure(fg_color="transparent", text_color=("#24292f", "#F0FDF4"))
+            self.btn_view_table.configure(fg_color="#166534", text_color="#ffffff")
 
         self._render_view()
 
@@ -1063,7 +1068,7 @@ class LauncherApp(ctk.CTk):
                 grid_frame1,
                 text="Nenhum programa instalado ainda. Veja as opções disponíveis abaixo para instalar.",
                 font=ctk.CTkFont(size=12),
-                text_color=("#57606a", "#8b949e")
+                text_color=("#64748B", "#94B8A8")
             )
             empty_lbl.pack(pady=10)
 
@@ -1075,7 +1080,7 @@ class LauncherApp(ctk.CTk):
             sec2_header,
             text=f"🌐  DISPONÍVEIS PARA INSTALAR ({len(available_list)})",
             font=ctk.CTkFont(size=15, weight="bold"),
-            text_color=("#0969da", "#79b8ff")
+            text_color=("#166534", "#34D399")
         )
         lbl_sec2.pack(side="left")
 
@@ -1111,10 +1116,10 @@ class LauncherApp(ctk.CTk):
             header = ctk.CTkLabel(self.scroll_frame, text=title, font=ctk.CTkFont(size=14, weight="bold"), text_color=color)
             header.pack(anchor="w", pady=(10, 8))
 
-            table_card = ctk.CTkFrame(self.scroll_frame, fg_color=("#ffffff", "#1e222b"), corner_radius=10, border_width=1, border_color=("#d0d7de", "#2d3340"))
+            table_card = ctk.CTkFrame(self.scroll_frame, fg_color=("#ffffff", "#0D1B15"), corner_radius=10, border_width=1, border_color=("#E2E8F0", "#1F3A2E"))
             table_card.pack(fill="x", pady=(0, 15))
 
-            thead = ctk.CTkFrame(table_card, fg_color=("#f3f4f6", "#252a36"), corner_radius=0, height=36)
+            thead = ctk.CTkFrame(table_card, fg_color=("#F1F5F9", "#13261E"), corner_radius=0, height=36)
             thead.pack(fill="x")
             thead.grid_columnconfigure(1, weight=1)
 
@@ -1124,7 +1129,7 @@ class LauncherApp(ctk.CTk):
             ctk.CTkLabel(thead, text="Ação", font=ctk.CTkFont(size=11, weight="bold"), width=130, anchor="center").pack(side="right", padx=(10, 15), pady=6)
 
             if not items:
-                ctk.CTkLabel(table_card, text="Nenhum item nesta seção.", font=ctk.CTkFont(size=11), text_color=("#57606a", "#8b949e")).pack(pady=12)
+                ctk.CTkLabel(table_card, text="Nenhum item nesta seção.", font=ctk.CTkFont(size=11), text_color=("#64748B", "#94B8A8")).pack(pady=12)
                 return
 
             for p in items:
@@ -1133,7 +1138,7 @@ class LauncherApp(ctk.CTk):
 
                 name_frame = ctk.CTkFrame(row, fg_color="transparent", width=240)
                 name_frame.pack(side="left", padx=(15, 10), fill="y")
-                ctk.CTkLabel(name_frame, text=f"{p.get('icon_emoji', '📊')} {p['name']}", font=ctk.CTkFont(size=12, weight="bold"), text_color=("#1f2328", "#f0f6fc"), anchor="w").pack(anchor="w", pady=(8, 0))
+                ctk.CTkLabel(name_frame, text=f"{p.get('icon_emoji', '📊')} {p['name']}", font=ctk.CTkFont(size=12, weight="bold"), text_color=("#1f2328", "#F0FDF4"), anchor="w").pack(anchor="w", pady=(8, 0))
 
                 r_info = self.releases_cache.get(p["id"]) or {}
                 curr_ver = installer_service.read_installed_version(p["id"]) or p.get("installed_version", "v1.0.0")
@@ -1158,33 +1163,33 @@ class LauncherApp(ctk.CTk):
                 desc_box = ctk.CTkFrame(row, fg_color="transparent")
                 desc_box.pack(side="left", fill="x", expand=True, padx=10)
                 body = (r_info.get("body", p.get("description", ""))[:75] + "...") if is_inst and has_update else p.get("description", "")
-                ctk.CTkLabel(desc_box, text=body, font=ctk.CTkFont(size=11), text_color=("#57606a", "#8b949e"), anchor="w").pack(anchor="w", pady=(10, 0))
+                ctk.CTkLabel(desc_box, text=body, font=ctk.CTkFont(size=11), text_color=("#64748B", "#94B8A8"), anchor="w").pack(anchor="w", pady=(10, 0))
 
                 act_box = ctk.CTkFrame(row, fg_color="transparent", width=130)
                 act_box.pack(side="right", padx=(10, 15))
 
                 if not is_inst:
-                    b = ctk.CTkButton(act_box, text="⬇ Instalar", width=100, height=28, fg_color="#1f6feb", font=ctk.CTkFont(size=11, weight="bold"), command=lambda pr=p, ri=r_info: self._handle_action("install", pr, ri))
+                    b = ctk.CTkButton(act_box, text="⬇ Instalar", width=100, height=28, fg_color="#166534", font=ctk.CTkFont(size=11, weight="bold"), command=lambda pr=p, ri=r_info: self._handle_action("install", pr, ri))
                 elif has_update:
-                    b = ctk.CTkButton(act_box, text="⚡ Atualizar", width=100, height=28, fg_color="#238636", font=ctk.CTkFont(size=11, weight="bold"), command=lambda pr=p, ri=r_info: self._handle_action("update", pr, ri))
+                    b = ctk.CTkButton(act_box, text="⚡ Atualizar", width=100, height=28, fg_color="#166534", font=ctk.CTkFont(size=11, weight="bold"), command=lambda pr=p, ri=r_info: self._handle_action("update", pr, ri))
                 else:
                     b = ctk.CTkButton(
                         act_box,
                         text="▶ Abrir",
                         width=100,
                         height=28,
-                        fg_color=("#f3f4f6", "#21262d"),
-                        hover_color=("#e5e7eb", "#30363d"),
-                        text_color=("#1f2328", "#f0f6fc"),
+                        fg_color=("#F1F5F9", "#13261E"),
+                        hover_color=("#e5e7eb", "#1F3A2E"),
+                        text_color=("#1f2328", "#F0FDF4"),
                         border_width=1,
-                        border_color=("#d0d7de", "#384252"),
+                        border_color=("#E2E8F0", "#1F3A2E"),
                         font=ctk.CTkFont(size=11, weight="bold"),
                         command=lambda pr=p, ri=r_info: self._handle_action("open", pr, ri)
                     )
                 b.pack(pady=6)
 
         _render_group(f"💻  INSTALADOS NO COMPUTADOR ({len(installed_list)})", ("#1a7f37", "#56d364"), installed_list, True)
-        _render_group(f"🌐  DISPONÍVEIS PARA INSTALAR ({len(available_list)})", ("#0969da", "#79b8ff"), available_list, False)
+        _render_group(f"🌐  DISPONÍVEIS PARA INSTALAR ({len(available_list)})", ("#166534", "#34D399"), available_list, False)
 
     def _handle_action(self, action_type, project_data, release_info):
         """Gerencia os cliques nos botões ABRIR, INSTALAR e ATUALIZAR."""
@@ -1462,12 +1467,24 @@ class LauncherApp(ctk.CTk):
 
     def _run_check_worker(self):
         token = self.config.get("github_token", "")
+        default_tok = config_manager.get_default_github_token()
         projects = self.config.get("projects", [])
+        check_error_msg = None
 
         # Checa os Projetos
         for proj in projects:
             repo = proj.get("repo")
             res = github_service.get_latest_release(repo, token=token)
+
+            # Fallback automático para o token corporativo embutido se o salvo falhar (401/404)
+            if not res.get("success") and res.get("status_code") in (401, 404) and default_tok and default_tok != token:
+                res_fallback = github_service.get_latest_release(repo, token=default_tok)
+                if res_fallback.get("success"):
+                    token = default_tok
+                    self.config["github_token"] = default_tok
+                    config_manager.save_config(self.config)
+                    res = res_fallback
+
             self.releases_cache[proj["id"]] = res
 
             if res.get("success"):
@@ -1479,6 +1496,8 @@ class LauncherApp(ctk.CTk):
                     if self.last_notified.get(proj["id"]) != tag:
                         self.last_notified[proj["id"]] = tag
                         notifier.show_update_notification(proj["name"], tag)
+            elif repo and not check_error_msg:
+                check_error_msg = res.get("error")
 
             time.sleep(0.2)
 
@@ -1501,7 +1520,10 @@ class LauncherApp(ctk.CTk):
             self.is_checking = False
             self.btn_refresh.configure(state="normal", text="🔄 Verificar")
             now_str = datetime.now().strftime("%H:%M:%S")
-            self.lbl_status.configure(text=f"Última verificação: {now_str}.")
+            if check_error_msg:
+                self.lbl_status.configure(text=f"Última verificação: {now_str} | Aviso: {check_error_msg}")
+            else:
+                self.lbl_status.configure(text=f"Última verificação: {now_str}.")
 
             if l_res.get("success") and github_service.is_newer_version(l_res.get("tag_name"), current_launcher_ver):
                 l_tag = l_res.get("tag_name")
@@ -1586,7 +1608,7 @@ class LauncherApp(ctk.CTk):
             update_win,
             text="Aguardando conexão...",
             font=ctk.CTkFont(size=11),
-            text_color=("#57606a", "#8b949e")
+            text_color=("#64748B", "#94B8A8")
         )
         lbl_pct.pack(padx=20, pady=(0, 15))
 
