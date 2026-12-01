@@ -229,8 +229,14 @@ def ensure_suite_installed():
     target_exe = os.path.join(suite_dir, "NordestinaAppSuite.exe")
     current_exe = os.path.abspath(sys.executable)
 
-    # Limpa eventual arquivo .old de atualização anterior
+    # Encerra eventual .old em execução antes de remover/substituir
     old_exe = target_exe + ".old"
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/F", "/IM", "NordestinaAppSuite.exe.old"],
+            creationflags=0x08000000,
+            capture_output=True,
+        )
     if os.path.exists(old_exe):
         try:
             os.remove(old_exe)
@@ -240,6 +246,13 @@ def ensure_suite_installed():
     if os.path.normcase(current_exe) == os.path.normcase(os.path.abspath(target_exe)):
         _sync_suite_icon(suite_dir)
         return False
+
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/F", "/FI", f"PID ne {os.getpid()}", "/IM", "NordestinaAppSuite.exe"],
+            creationflags=0x08000000,
+            capture_output=True,
+        )
 
     try:
         if os.path.exists(target_exe):
@@ -445,41 +458,34 @@ def apply_launcher_update(downloaded_file_path, version_tag):
         pid = os.getpid()
         updater_bat = os.path.join(tempfile.gettempdir(), f"updater_suite_{pid}.bat")
         
-        # Script em lote desacoplado para aguardar encerramento, sobrescrever e relançar
+        # Script em lote desacoplado e silencioso: força encerramento de .old e instância atual, sobrescreve e relança
         bat_script = f"""@echo off
 chcp 65001 > nul
-setlocal enabledelayedexpansion
 
 set "TARGET_EXE={current_exe}"
 set "NEW_EXE={new_exe_path}"
 set "APP_PID={pid}"
 
-timeout /t 2 /nobreak > nul
+ping -n 3 127.0.0.1 > nul
+taskkill /F /PID %APP_PID% > nul 2>&1
+taskkill /F /IM NordestinaAppSuite.exe.old > nul 2>&1
+taskkill /F /IM NordestinaAppSuite.exe > nul 2>&1
 
-set /a TENTATIVAS=0
-:WAIT_PID
-set /a TENTATIVAS+=1
-tasklist /fi "PID eq !APP_PID!" 2>nul | find "!APP_PID!" > nul
-if not errorlevel 1 (
-    if !TENTATIVAS! GEQ 5 (
-        taskkill /F /PID !APP_PID! > nul 2>&1
-    ) else (
-        timeout /t 1 /nobreak > nul
-        goto WAIT_PID
-    )
-)
-
+set /a TENT=0
 :REPLACE_LOOP
-copy /y "!NEW_EXE!" "!TARGET_EXE!" > nul 2>&1
+set /a TENT+=1
+copy /y "%NEW_EXE%" "%TARGET_EXE%" > nul 2>&1
 if errorlevel 1 (
-    timeout /t 1 /nobreak > nul
+    if %TENT% GEQ 15 goto END_UPD
+    ping -n 2 127.0.0.1 > nul
     goto REPLACE_LOOP
 )
 
-del /f /q "!NEW_EXE!" > nul 2>&1
+del /f /q "%NEW_EXE%" > nul 2>&1
 
-start "" "!TARGET_EXE!"
+start "" "%TARGET_EXE%"
 
+:END_UPD
 (goto) 2>nul & del "%~f0"
 """
         try:
@@ -490,7 +496,10 @@ start "" "!TARGET_EXE!"
             subprocess.Popen(
                 ["cmd.exe", "/c", updater_bat],
                 creationflags=CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-                close_fds=True
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
             )
             # Encerramento imediato do processo atual
             os._exit(0)
