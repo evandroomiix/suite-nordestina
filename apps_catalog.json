@@ -64,5 +64,38 @@
     "keywords": ["mysoft", "antigos", "clientes antigos"],
     "installed_version": "v2.0.0",
     "fallback_exe": "D:\\PROGRAMACOES\\ICOMPANY\\MYSOFT_REFORMULADO\\dist\\Clientes Antigos.exe"
+  },
+  {
+    "id": "etiquetas",
+    "name": "Gerador de Etiquetas",
+    "repo": "evandroomiix/gerador-etiquetas",
+    "description": "Gerador de etiquetas promocionais com pré-visualização PDF e integração iCompany.",
+    "category": "Operacional",
+    "icon_emoji": "🏷️",
+    "keywords": ["etiquetas", "promocoes", "promoções", "gerador"],
+    "installed_version": "v2.1.0",
+    "fallback_exe": "D:\\PROGRAMACOES\\ICOMPANY\\GERADOR_ETIQUETAS_PROMOCIONAIS\\dist\\Gerador_Etiquetas.exe"
+  },
+  {
+    "id": "notas",
+    "name": "Capturador de Notas e DANFE",
+    "repo": "evandroomiix/capturador-notas",
+    "description": "Consulta de NF-e de fornecedores/clientes e emissão de DANFE no padrão SEFAZ.",
+    "category": "Operacional",
+    "icon_emoji": "📄",
+    "keywords": ["notas", "danfe", "compras", "nfe"],
+    "installed_version": "v2.1.0",
+    "fallback_exe": "D:\\PROGRAMACOES\\ICOMPANY\\CAPTURADOR_NOTAS_COMPRAS\\dist\\Capturador_Notas.exe"
+  },
+  {
+    "id": "convites",
+    "name": "Análise de Clientes e Convites",
+    "repo": "evandroomiix/analise-clientes-convites",
+    "description": "Análise de elegibilidade de clientes (iCompany + MySoft) e emissão de convites.",
+    "category": "Comercial",
+    "icon_emoji": "✉️",
+    "keywords": ["convites", "clientes", "mala direta", "campanha"],
+    "installed_version": "v2.1.0",
+    "fallback_exe": "D:\\PROGRAMACOES\\ANALISE_CLIENTES_CONVITES\\dist\\Analise_Clientes_Convites.exe"
   }
 ]
