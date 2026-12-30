@@ -535,11 +535,21 @@ def _run_producao_installer(installer_exe, work_dir):
 
 
 def _get_clean_env_for_relaunch():
-    """Remove variáveis internas do PyInstaller (_MEIPASS2, _PYI_*, etc.) para evitar erro 'Failed to load Python DLL'."""
+    """
+    Remove variáveis internas do PyInstaller (_MEIPASS2, _PYI_*, etc.),
+    remove entradas _MEI* do PATH e define PYINSTALLER_RESET_ENVIRONMENT=1
+    para evitar o erro 'Failed to load Python DLL' ao reiniciar após atualização.
+    """
     env = os.environ.copy()
     for k in list(env.keys()):
         if k.upper().startswith(("_MEIPASS", "_PYI_")) or k.upper() in ("PYTHONHOME", "PYTHONPATH", "TCL_LIBRARY", "TK_LIBRARY"):
             env.pop(k, None)
+    # Remove qualquer pasta temporária _MEI* que o bootloader possa ter adicionado ao PATH
+    path_val = env.get("PATH", "")
+    if path_val:
+        clean_parts = [p for p in path_val.split(os.pathsep) if "_mei" not in p.lower()]
+        env["PATH"] = os.pathsep.join(clean_parts)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     return env
 
 
@@ -828,7 +838,7 @@ echo [%DATE% %TIME%] Atualizacao aplicada com sucesso >> "%LOG_FILE%"
 del /f /q "%NEW_EXE%" > nul 2>&1
 {cleanup_line}
 
-REM Limpa variáveis do PyInstaller para não carregar DLL do _MEI antigo que está sendo apagado
+REM Limpa variáveis do PyInstaller e força reset completo do ambiente _MEI
 set "_MEIPASS="
 set "_MEIPASS2="
 set "_PYI_APPLICATION_HOME_DIR="
@@ -839,9 +849,11 @@ set "PYTHONHOME="
 set "PYTHONPATH="
 set "TCL_LIBRARY="
 set "TK_LIBRARY="
+set "PYINSTALLER_RESET_ENVIRONMENT=1"
 ping -n 3 127.0.0.1 > nul
 
-start "" "%TARGET_EXE%"
+REM Relança via Explorer para que o novo executável herde um ambiente limpo (sem _MEI antigo no PATH)
+start "" explorer.exe "%TARGET_EXE%"
 
 :END_UPD
 (goto) 2>nul & del "%~f0"
@@ -850,10 +862,14 @@ start "" "%TARGET_EXE%"
             with open(updater_bat, "w", encoding="utf-8", newline="\r\n") as f:
                 f.write(bat_script)
 
+            detached_flags = CREATE_NO_WINDOW
+            if sys.platform == "win32":
+                detached_flags |= getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+
             subprocess.Popen(
                 ["cmd.exe", "/c", updater_bat],
                 env=_get_clean_env_for_relaunch(),
-                creationflags=CREATE_NO_WINDOW,
+                creationflags=detached_flags,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

@@ -2,7 +2,7 @@
 Definição canônica de versão e metadados da Nordestina App Suite.
 """
 
-__version__ = "v1.3.3"
+__version__ = "v1.3.4"
 __app_name__ = "Nordestina App Suite"
 __company__ = "Lojas Nordestina"
 __author__ = "Evandro Magno"
