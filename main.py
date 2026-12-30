@@ -1620,8 +1620,13 @@ class LauncherApp(ctk.CTk):
                     return
 
                 def _success():
+                    self._installed_cache[p_id] = {
+                        "installed": True,
+                        "version": tag_name,
+                    }
                     _restore_buttons()
                     self.lbl_status.configure(text=f"✔ {project_data['name']} instalado com sucesso!")
+                    self._render_view()
                     if create_shortcut_opt is True:
                         extra_msg = "\n\nO atalho foi criado na sua Área de Trabalho."
                     elif create_shortcut_opt is False:
@@ -1632,7 +1637,6 @@ class LauncherApp(ctk.CTk):
                         "Sucesso!",
                         f"O projeto '{project_data['name']}' foi instalado/atualizado com sucesso na versão {tag_name}!{extra_msg}"
                     )
-                    self._render_view()
                     if on_complete:
                         on_complete()
                 self.after(0, _success)
@@ -1773,6 +1777,11 @@ class LauncherApp(ctk.CTk):
                 self.after(0, lambda pid=p_id: self._clear_project_progress(pid))
                 if ok_inst:
                     success_count += 1
+                    self._installed_cache[p_id] = {
+                        "installed": True,
+                        "version": tag_name,
+                    }
+                    self.after(0, self._render_view)
                 else:
                     fail_count += 1
 
