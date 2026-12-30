@@ -6,6 +6,7 @@
     "description": "Controle e apontamento diário da produção operacional.",
     "category": "Operacional",
     "icon_emoji": "📋",
+    "icon_image": "assets/icons/producao.png",
     "keywords": ["producao", "produção", "levantamento"],
     "installed_version": "v1.0.0",
     "fallback_exe": ""
@@ -17,6 +18,7 @@
     "description": "Monitoramento em tempo real de estoque, insumos e giros.",
     "category": "Logística",
     "icon_emoji": "📦",
+    "icon_image": "assets/icons/inventario.png",
     "keywords": ["inventario", "inventário", "estoque"],
     "installed_version": "v1.0.0",
     "fallback_exe": ""
@@ -28,6 +30,7 @@
     "description": "Fluxo de caixa, DRE, conciliações e indicadores de custos.",
     "category": "Controladoria",
     "icon_emoji": "💰",
+    "icon_image": "assets/icons/financeiro.png",
     "keywords": ["financeiro", "finanças", "caixa"],
     "installed_version": "v1.0.0",
     "fallback_exe": ""
@@ -39,6 +42,7 @@
     "description": "Metas, conversões, faturamento e desempenho comercial.",
     "category": "Comercial",
     "icon_emoji": "📈",
+    "icon_image": "assets/icons/vendas.png",
     "keywords": ["vendas", "comercial", "faturamento"],
     "installed_version": "v1.0.0",
     "fallback_exe": ""
@@ -50,6 +54,7 @@
     "description": "Consulta de clientes antigos, títulos a receber/quitados e movimentos de pedidos.",
     "category": "Gestão",
     "icon_emoji": "🏢",
+    "icon_image": "assets/icons/cic.png",
     "keywords": ["cic reformulado", "reformulado"],
     "installed_version": "v2.1.0",
     "fallback_exe": "D:\\Lojas Nordestina\\SISTEMAS E PROGRAMAS\\CIC\\CIC REFORMULADO\\dist\\CIC\\CIC.exe"
@@ -61,6 +66,7 @@
     "description": "Sistema de consulta de cadastros de clientes antigos e histórico MYSOFT.",
     "category": "Legado",
     "icon_emoji": "💾",
+    "icon_image": "assets/icons/mysoft.png",
     "keywords": ["mysoft", "antigos", "clientes antigos"],
     "installed_version": "v2.0.0",
     "fallback_exe": "D:\\PROGRAMACOES\\ICOMPANY\\MYSOFT_REFORMULADO\\dist\\Clientes Antigos.exe"
@@ -72,6 +78,7 @@
     "description": "Gerador de etiquetas promocionais com pré-visualização PDF e integração iCompany.",
     "category": "Operacional",
     "icon_emoji": "🏷️",
+    "icon_image": "assets/icons/etiquetas.png",
     "keywords": ["etiquetas", "promocoes", "promoções", "gerador"],
     "installed_version": "v2.1.0",
     "fallback_exe": "D:\\PROGRAMACOES\\ICOMPANY\\GERADOR_ETIQUETAS_PROMOCIONAIS\\dist\\Gerador_Etiquetas.exe"
@@ -83,6 +90,7 @@
     "description": "Consulta de NF-e de fornecedores/clientes e emissão de DANFE no padrão SEFAZ.",
     "category": "Operacional",
     "icon_emoji": "📄",
+    "icon_image": "assets/icons/danfe.png",
     "keywords": ["notas", "danfe", "compras", "nfe"],
     "installed_version": "v2.1.0",
     "fallback_exe": "D:\\PROGRAMACOES\\ICOMPANY\\CAPTURADOR_NOTAS_COMPRAS\\dist\\Capturador_Notas.exe"
@@ -94,6 +102,7 @@
     "description": "Análise de elegibilidade de clientes (iCompany + MySoft) e emissão de convites.",
     "category": "Comercial",
     "icon_emoji": "✉️",
+    "icon_image": "assets/icons/clientes.png",
     "keywords": ["convites", "clientes", "mala direta", "campanha"],
     "installed_version": "v2.1.0",
     "fallback_exe": "D:\\PROGRAMACOES\\ANALISE_CLIENTES_CONVITES\\dist\\Analise_Clientes_Convites.exe"

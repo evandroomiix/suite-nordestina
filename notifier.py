@@ -1,5 +1,3 @@
-import sys
-
 def show_update_notification(app_name, new_version, on_click_action=None):
     """
     Exibe uma notificação flutuante nativa (Toast) no Windows 10/11.
@@ -8,9 +6,9 @@ def show_update_notification(app_name, new_version, on_click_action=None):
         from winotify import Notification, audio
         
         toast = Notification(
-            app_id="Hub de Dashboards",
+            app_id="Nordestina App Suite",
             title=f"🔔 Atualização Disponível: {app_name}",
-            msg=f"Uma nova versão ({new_version}) está disponível no repositório. Clique para abrir o Launcher e atualizar.",
+            msg=f"Uma nova versão ({new_version}) está disponível no repositório. Clique para abrir a Suite e atualizar.",
             duration="short"
         )
         toast.set_audio(audio.Default, loop=False)

@@ -1,5 +1,6 @@
 import os
 import sys
+import ctypes
 import threading
 import time
 import tempfile
@@ -16,16 +17,51 @@ import github_service
 import installer_service
 import notifier
 
-# Auto-instala a Suíte em %LOCALAPPDATA%\LojasNordestina\Suite se executada de outra pasta
-if installer_service.ensure_suite_installed():
-    sys.exit(0)
-
 try:
     from version import __version__, __app_name__, __default_repo__
 except ImportError:
     __version__ = "v1.0.0"
     __app_name__ = "Nordestina App Suite"
     __default_repo__ = "evandroomiix/suite-nordestina"
+
+# Suporte a verificação rápida de versão via CLI (útil para testes/diagnóstico)
+if "--version" in sys.argv:
+    print(f"{__app_name__} {__version__}")
+    sys.exit(0)
+
+# Auto-instala a Suíte em %LOCALAPPDATA%\LojasNordestina\Suite se executada de outra pasta
+# (ignora se chamado com --no-reinstall, usado pelo instalador/testes)
+if "--no-reinstall" not in sys.argv and installer_service.ensure_suite_installed():
+    sys.exit(0)
+
+# Define AppUserModelID para agrupar ícone corretamente na barra de tarefas do Windows
+if sys.platform == "win32":
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LojasNordestina.AppSuite")
+    except Exception:
+        pass
+
+_SINGLE_INSTANCE_MUTEX = None
+
+
+def acquire_single_instance_lock():
+    """Garante instância única via Named Mutex do Windows."""
+    global _SINGLE_INSTANCE_MUTEX
+    if sys.platform != "win32":
+        return True
+    try:
+        kernel32 = ctypes.windll.kernel32
+        mutex = kernel32.CreateMutexW(None, False, "Local\\NordestinaAppSuite_SingleInstance")
+        ERROR_ALREADY_EXISTS = 183
+        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+            if mutex:
+                kernel32.CloseHandle(mutex)
+            return False
+        _SINGLE_INSTANCE_MUTEX = mutex
+        return True
+    except Exception:
+        return True
+
 
 # Carrega configuração inicial
 _initial_config = config_manager.load_config()
@@ -34,148 +70,229 @@ ctk.set_appearance_mode(_initial_appearance)
 ctk.set_default_color_theme("green")
 
 
+_ICON_CACHE = {}
+
+DEFAULT_ICON_MAP = {
+    "producao": "assets/icons/producao.png",
+    "inventario": "assets/icons/inventario.png",
+    "financeiro": "assets/icons/financeiro.png",
+    "vendas": "assets/icons/vendas.png",
+    "cic": "assets/icons/cic.png",
+    "mysoft": "assets/icons/mysoft.png",
+    "etiquetas": "assets/icons/etiquetas.png",
+    "notas": "assets/icons/danfe.png",
+    "convites": "assets/icons/clientes.png",
+}
+
+
+def _resolve_project_icon_rel(project_data):
+    """Resolve o caminho relativo do ícone PNG mesmo se um config.json antigo não tiver icon_image."""
+    if not project_data:
+        return None
+    rel = project_data.get("icon_image")
+    if rel:
+        return rel
+    return DEFAULT_ICON_MAP.get(project_data.get("id", ""))
+
+
+def _load_square_ctk_icon(base_dir, rel_path, size):
+    """Carrega PNG de ícone mantendo proporção 1:1 (centralizado em canvas RGBA transparente) sem distorcer."""
+    if not rel_path:
+        return None
+    candidates = [os.path.join(base_dir, rel_path)]
+    basename = os.path.basename(rel_path)
+    candidates.append(os.path.join(r"D:\PROGRAMACOES\ICOMPANY\ICONES_SUITES", basename))
+
+    full_path = next((p for p in candidates if os.path.exists(p)), None)
+    if not full_path:
+        return None
+    cache_key = (full_path, int(size))
+    if cache_key in _ICON_CACHE:
+        return _ICON_CACHE[cache_key]
+    try:
+        with Image.open(full_path) as raw:
+            img = raw.convert("RGBA")
+            w, h = img.size
+            if w != h:
+                side = max(w, h)
+                canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+                canvas.paste(img, ((side - w) // 2, (side - h) // 2), img)
+                img = canvas
+            target = img.resize((max(int(size) * 2, 128), max(int(size) * 2, 128)), Image.Resampling.LANCZOS)
+        ctk_img = ctk.CTkImage(light_image=target, dark_image=target, size=(int(size), int(size)))
+        _ICON_CACHE[cache_key] = ctk_img
+        return ctk_img
+    except Exception:
+        return None
+
+
 class SquareAppCard(ctk.CTkFrame):
     """
-    Card em formato quadrado vertical estilo ArtCraft com suporte a modo claro/escuro.
+    Card horizontal compacto estilo ArtCraft com suporte instantâneo a modo claro/escuro.
     """
-    def __init__(self, master, project_data, is_installed, release_info, on_action, **kwargs):
+    def __init__(self, master, project_data, is_installed, release_info, on_action, base_dir=None, installed_version=None, **kwargs):
         super().__init__(
             master,
             corner_radius=14,
             fg_color=("#ffffff", "#0D1B15"),
             border_width=1,
             border_color=("#E2E8F0", "#1F3A2E"),
-            width=250,
-            height=340,
+            width=336,
+            height=158,
             **kwargs
         )
         self.project_data = project_data
         self.is_installed = is_installed
         self.release_info = release_info or {}
         self.on_action = on_action
+        self.base_dir = base_dir or getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        self._installed_version = installed_version
 
         self.pack_propagate(False)
         self._build_ui()
 
-    def _build_ui(self):
-        # 1. Topo: Ícone e Categoria
-        top_bar = ctk.CTkFrame(self, fg_color="transparent")
-        top_bar.pack(fill="x", padx=14, pady=(14, 4))
-
-        cat_badge = ctk.CTkLabel(
-            top_bar,
-            text=f" {self.project_data.get('category', 'App')} ",
-            fg_color=("#DCFCE7", "#13261E"),
-            text_color=("#166534", "#34D399"),
-            corner_radius=6,
-            font=ctk.CTkFont(size=10, weight="bold")
-        )
-        cat_badge.pack(side="right")
-
-        # Ícone Grande Centralizado
-        icon_label = ctk.CTkLabel(
-            self,
-            text=self.project_data.get("icon_emoji", "📊"),
-            font=ctk.CTkFont(size=44)
-        )
-        icon_label.pack(pady=(4, 6))
-
-        # Nome do Projeto
-        name_label = ctk.CTkLabel(
-            self,
-            text=self.project_data["name"],
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color=("#1f2328", "#F0FDF4"),
-            wraplength=230,
-            justify="center"
-        )
-        name_label.pack(padx=10, pady=(0, 4))
-
-        # Descrição curta
-        desc_label = ctk.CTkLabel(
-            self,
-            text=self.project_data.get("description", ""),
-            font=ctk.CTkFont(size=11),
-            text_color=("#64748B", "#94B8A8"),
-            wraplength=230,
-            justify="center",
-            height=32
-        )
-        desc_label.pack(padx=10, pady=(0, 6))
-
-        # 2. Status e Versão
-        status_frame = ctk.CTkFrame(self, fg_color="transparent")
-        status_frame.pack(fill="x", padx=14, pady=2)
-
-        curr_ver = installer_service.read_installed_version(self.project_data["id"]) or self.project_data.get("installed_version", "v1.0.0")
+    def _open_context_menu(self, event=None):
+        """Exibe menu discreto de opções do card no canto superior direito."""
+        menu = tk.Menu(self, tearoff=0)
+        curr_ver = self._installed_version or self.project_data.get("installed_version", "v1.0.0")
         latest_tag = self.release_info.get("tag_name")
         has_update = self.release_info.get("success") and github_service.is_newer_version(latest_tag, curr_ver)
 
         if not self.is_installed:
-            status_badge = ctk.CTkLabel(
-                status_frame,
-                text="DISPONÍVEL PARA INSTALAR",
-                fg_color=("#fff8c5", "#382d18"),
-                text_color=("#9a6700", "#e3b341"),
-                corner_radius=6,
-                font=ctk.CTkFont(size=10, weight="bold"),
-                height=24
-            )
-            status_badge.pack(fill="x")
+            menu.add_command(label="Instalar aplicativo", command=lambda: self.on_action("install", self.project_data, self.release_info))
         elif has_update:
-            status_badge = ctk.CTkLabel(
-                status_frame,
-                text=f"⚡ ATUALIZAÇÃO: {curr_ver} ➔ {latest_tag}",
-                fg_color=("#ffedd5", "#3b2b1a"),
-                text_color=("#c2410c", "#ffa657"),
-                corner_radius=6,
-                font=ctk.CTkFont(size=10, weight="bold"),
-                height=24
-            )
-            status_badge.pack(fill="x")
+            menu.add_command(label=f"Atualizar para {latest_tag}", command=lambda: self.on_action("update", self.project_data, self.release_info))
+            menu.add_command(label="Abrir versão atual", command=lambda: self.on_action("open", self.project_data, self.release_info))
         else:
-            status_badge = ctk.CTkLabel(
-                status_frame,
-                text=f"✔ Instalado ({curr_ver})",
-                fg_color=("#dafbe1", "#183424"),
-                text_color=("#1a7f37", "#56d364"),
-                corner_radius=6,
-                font=ctk.CTkFont(size=10, weight="bold"),
-                height=24
-            )
-            status_badge.pack(fill="x")
+            menu.add_command(label="Abrir aplicativo", command=lambda: self.on_action("open", self.project_data, self.release_info))
 
-        # 3. Caixa de Novidades da Release (se houver atualização)
-        if self.is_installed and has_update:
-            body_text = self.release_info.get("body", "Novas melhorias disponíveis.")
-            body_preview = (body_text[:95] + "...") if len(body_text) > 95 else body_text
-            rel_box = ctk.CTkLabel(
-                self,
-                text=f"Novidades: {body_preview}",
-                font=ctk.CTkFont(size=10, slant="italic"),
-                text_color=("#64748B", "#c9d1d9"),
-                wraplength=230,
-                justify="center",
-                height=30
+        repo = self.project_data.get("repo", "")
+        if repo:
+            menu.add_separator()
+            menu.add_command(label="Ver release no GitHub", command=lambda: webbrowser.open(f"https://github.com/{repo}/releases"))
+
+        try:
+            menu.tk_popup(self._menu_btn.winfo_rootx(), self._menu_btn.winfo_rooty() + self._menu_btn.winfo_height())
+        finally:
+            menu.grab_release()
+
+    def _build_ui(self):
+        # Corpo horizontal: ícone à esquerda + conteúdo à direita (alinhados verticalmente ao centro)
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=14, pady=(10, 6))
+
+        # Esquerda: frame fixo 84x84 (1:1) com ícone 80x80 centralizado verticalmente
+        icon_slot = ctk.CTkFrame(body, fg_color="transparent", width=84, height=84)
+        icon_slot.pack(side="left", anchor="center", padx=(0, 12))
+        icon_slot.pack_propagate(False)
+
+        card_icon = _load_square_ctk_icon(self.base_dir, _resolve_project_icon_rel(self.project_data), 80)
+        if card_icon:
+            icon_label = ctk.CTkLabel(
+                icon_slot,
+                image=card_icon,
+                text=""
             )
-            rel_box.pack(padx=10, pady=(4, 4))
         else:
-            spacer = ctk.CTkLabel(self, text="", height=16)
-            spacer.pack()
+            icon_label = ctk.CTkLabel(
+                icon_slot,
+                text=self.project_data.get("icon_emoji", "📊"),
+                font=ctk.CTkFont(size=46)
+            )
+        icon_label.place(relx=0.5, rely=0.5, anchor="center")
 
-        # 4. Botão de Ação Inferior (ABRIR, INSTALAR ou ATUALIZAR)
+        # Direita: título + menu "...", descrição e metadados distribuídos na largura toda
+        info_col = ctk.CTkFrame(body, fg_color="transparent")
+        info_col.pack(side="left", fill="x", expand=True, anchor="center")
+
+        title_row = ctk.CTkFrame(info_col, fg_color="transparent")
+        title_row.pack(fill="x")
+
+        self._menu_btn = ctk.CTkButton(
+            title_row,
+            text="⋯",
+            width=24,
+            height=20,
+            corner_radius=6,
+            fg_color="transparent",
+            hover_color=("#E2E8F0", "#1F3A2E"),
+            text_color=("#64748B", "#94B8A8"),
+            font=ctk.CTkFont(size=15, weight="bold"),
+            command=self._open_context_menu
+        )
+        self._menu_btn.pack(side="right", anchor="n")
+
+        name_label = ctk.CTkLabel(
+            title_row,
+            text=self.project_data["name"],
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=("#1f2328", "#F0FDF4"),
+            wraplength=178,
+            justify="left",
+            anchor="w"
+        )
+        name_label.pack(side="left", fill="x", expand=True, anchor="w")
+
+        # Descrição curta logo abaixo (wraplength seguro para nunca cortar na borda direita)
+        desc_label = ctk.CTkLabel(
+            info_col,
+            text=self.project_data.get("description", ""),
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748B", "#94B8A8"),
+            wraplength=192,
+            justify="left",
+            anchor="w"
+        )
+        desc_label.pack(fill="x", anchor="w", padx=(0, 2), pady=(2, 4))
+
+        # Linha discreta de metadados distribuída na largura útil: Categoria (esq) | Versão (dir)
+        curr_ver = self._installed_version or self.project_data.get("installed_version", "v1.0.0")
+        latest_tag = self.release_info.get("tag_name")
+        has_update = self.release_info.get("success") and github_service.is_newer_version(latest_tag, curr_ver)
+        cat = self.project_data.get("category", "App")
+
+        if not self.is_installed:
+            ver_text = "Disponível"
+            ver_color = ("#9a6700", "#e3b341")
+        elif has_update:
+            ver_text = f"{curr_ver} → {latest_tag}"
+            ver_color = ("#c2410c", "#ffa657")
+        else:
+            ver_text = f"Versão instalada · {curr_ver}"
+            ver_color = ("#475569", "#6EE7B7")
+
+        meta_row = ctk.CTkFrame(info_col, fg_color="transparent")
+        meta_row.pack(fill="x", anchor="w", pady=(1, 0))
+
+        ctk.CTkLabel(
+            meta_row,
+            text=cat,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            text_color=("#64748B", "#94B8A8"),
+            anchor="w"
+        ).pack(side="left")
+
+        ctk.CTkLabel(
+            meta_row,
+            text=ver_text,
+            font=ctk.CTkFont(size=10, weight="bold" if has_update else "normal"),
+            text_color=ver_color,
+            anchor="e"
+        ).pack(side="right")
+
+        # Rodapé do card: botão fino ocupando toda a largura interna
         self.btn_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.btn_frame.pack(side="bottom", fill="x", padx=14, pady=(6, 14))
+        self.btn_frame.pack(side="bottom", fill="x", padx=14, pady=(0, 10))
 
         if not self.is_installed:
             self.btn_action = ctk.CTkButton(
                 self.btn_frame,
-                text="⬇ INSTALAR",
+                text="⬇ Instalar",
                 font=ctk.CTkFont(size=12, weight="bold"),
                 fg_color="#166534",
                 hover_color="#15803D",
                 text_color="#ffffff",
-                height=34,
+                height=32,
                 corner_radius=8,
                 command=lambda: self.on_action("install", self.project_data, self.release_info)
             )
@@ -183,12 +300,12 @@ class SquareAppCard(ctk.CTkFrame):
         elif has_update:
             self.btn_action = ctk.CTkButton(
                 self.btn_frame,
-                text="⚡ ATUALIZAR",
+                text=f"⚡ Atualizar ({latest_tag})",
                 font=ctk.CTkFont(size=12, weight="bold"),
                 fg_color="#166534",
                 hover_color="#15803D",
                 text_color="#ffffff",
-                height=34,
+                height=32,
                 corner_radius=8,
                 command=lambda: self.on_action("update", self.project_data, self.release_info)
             )
@@ -196,14 +313,14 @@ class SquareAppCard(ctk.CTkFrame):
         else:
             self.btn_action = ctk.CTkButton(
                 self.btn_frame,
-                text="▶ ABRIR",
+                text="▶ Abrir",
                 font=ctk.CTkFont(size=12, weight="bold"),
                 fg_color=("#F1F5F9", "#13261E"),
                 hover_color=("#e5e7eb", "#1F3A2E"),
                 text_color=("#24292f", "#F0FDF4"),
                 border_width=1,
                 border_color=("#E2E8F0", "#1F3A2E"),
-                height=34,
+                height=32,
                 corner_radius=8,
                 command=lambda: self.on_action("open", self.project_data, self.release_info)
             )
@@ -255,13 +372,14 @@ class ProjectStartupDialog(ctk.CTkToplevel):
     Janela elegante de procedimento de inicialização para aplicativos que levam alguns segundos
     para carregar bancos de dados e interfaces (ex: CIC Reformulado).
     """
-    def __init__(self, master, project_name, icon_emoji="🏢", estimated_seconds=8, on_complete=None):
+    def __init__(self, master, project_name, icon_emoji="🏢", icon_image=None, estimated_seconds=8, on_complete=None):
         super().__init__(master)
         self.project_name = project_name
         self.estimated_seconds = estimated_seconds
         self.on_complete = on_complete
         self.elapsed = 0.0
         self.is_closed = False
+        self.base_dir = getattr(master, "base_dir", getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))))
 
         self.title(f"Inicializando {project_name}")
         self.geometry("500x260")
@@ -283,10 +401,10 @@ class ProjectStartupDialog(ctk.CTkToplevel):
         except Exception:
             pass
 
-        self._build_ui(icon_emoji)
+        self._build_ui(icon_emoji, icon_image)
         self._start_progress_loop()
 
-    def _build_ui(self, icon_emoji):
+    def _build_ui(self, icon_emoji, icon_image=None):
         container = ctk.CTkFrame(self, fg_color="transparent")
         container.pack(fill="both", expand=True, padx=24, pady=20)
 
@@ -294,7 +412,11 @@ class ProjectStartupDialog(ctk.CTkToplevel):
         header = ctk.CTkFrame(container, fg_color="transparent")
         header.pack(fill="x", pady=(0, 10))
 
-        lbl_icon = ctk.CTkLabel(header, text=icon_emoji, font=ctk.CTkFont(size=38))
+        dlg_icon = _load_square_ctk_icon(self.base_dir, icon_image, 48)
+        if dlg_icon:
+            lbl_icon = ctk.CTkLabel(header, image=dlg_icon, text="", width=48, height=48)
+        else:
+            lbl_icon = ctk.CTkLabel(header, text=icon_emoji, font=ctk.CTkFont(size=38))
         lbl_icon.pack(side="left", padx=(0, 14))
 
         titles = ctk.CTkFrame(header, fg_color="transparent")
@@ -369,7 +491,7 @@ class ProjectStartupDialog(ctk.CTkToplevel):
             (0.35, "📂 Conectando às bases de dados de clientes, títulos e pedidos..."),
             (0.65, "⚙️ Inicializando servidor interno e rotas de consulta..."),
             (0.85, "🖥️ Renderizando interface gráfica do sistema..."),
-            (1.00, "✨ Pronto! O CIC Reformulado está abrindo na tela...")
+            (1.00, f"✨ Pronto! O {self.project_name} está abrindo na tela...")
         ]
 
         def update():
@@ -657,7 +779,8 @@ class SettingsWindow(ctk.CTkToplevel):
 
         if self.is_admin_unlocked:
             self.config["github_token"] = self.entry_token.get().strip()
-            self.config["launcher_repo"] = self.entry_launcher_repo.get().strip()
+            repo_val = self.entry_launcher_repo.get().strip()
+            self.config["launcher_repo"] = repo_val if repo_val else __default_repo__
             new_p = self.entry_new_pass.get().strip()
             if new_p:
                 self.config["admin_password"] = new_p
@@ -686,16 +809,22 @@ class LauncherApp(ctk.CTk):
         self.appearance_mode = self.config.get("appearance_mode", "dark")
         ctk.set_appearance_mode(self.appearance_mode)
 
-        self.base_dir = os.path.dirname(os.path.abspath(__file__))
+        self.base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
         self.releases_cache = {}
+        self._installed_cache = {}
+        self._installed_order = []
+        self._available_order = []
+        self._last_window_width = 0
         self.app_cards = {}
         self.table_rows = {}
         self.launcher_update_info = None
         self.is_checking = False
         self.tray_icon = None
         self.last_notified = {}
+        self._preload_all_icons()
         self._current_columns = 4
         self._resize_job = None
+        self._auto_check_job = None
 
         # Ícones da Janela (substitui o ícone azul padrão do Tkinter)
         self._apply_window_icon()
@@ -721,21 +850,30 @@ class LauncherApp(ctk.CTk):
 
     def _apply_window_icon(self):
         """Define o ícone oficial da empresa na barra de título e barra de tarefas."""
-        ico_path = os.path.join(self.base_dir, "assets", "app_icon.ico")
-        png_path = os.path.join(self.base_dir, "assets", "app_icon.png")
+        ico_candidates = [
+            os.path.join(self.base_dir, "assets", "app_suite.ico"),
+            os.path.join(self.base_dir, "assets", "app_icon.ico"),
+        ]
+        for ico_path in ico_candidates:
+            if os.path.exists(ico_path):
+                try:
+                    self.iconbitmap(ico_path)
+                    break
+                except Exception:
+                    pass
 
-        if os.path.exists(ico_path):
-            try:
-                self.iconbitmap(ico_path)
-            except Exception:
-                pass
-
-        if os.path.exists(png_path):
-            try:
-                self._photo_icon = tk.PhotoImage(file=png_path)
-                self.iconphoto(False, self._photo_icon)
-            except Exception:
-                pass
+        png_candidates = [
+            os.path.join(self.base_dir, "assets", "app_suite.png"),
+            os.path.join(self.base_dir, "assets", "app_icon.png"),
+        ]
+        for png_path in png_candidates:
+            if os.path.exists(png_path):
+                try:
+                    self._photo_icon = tk.PhotoImage(file=png_path)
+                    self.iconphoto(False, self._photo_icon)
+                    break
+                except Exception:
+                    pass
 
     def _build_main_layout(self):
         self.grid_columnconfigure(0, weight=1)
@@ -747,46 +885,49 @@ class LauncherApp(ctk.CTk):
         header_frame.grid_columnconfigure(0, weight=1)
 
         header_box = ctk.CTkFrame(header_frame, fg_color="transparent")
-        header_box.pack(fill="both", expand=True, padx=25, pady=12)
+        header_box.pack(fill="both", expand=True, padx=16, pady=12)
 
-        # --- LADO ESQUERDO: LOGOTIPO + LOJAS NORDESTINA | NORDESTINA APP SUITE ---
+        # --- LADO ESQUERDO: LOGOTIPO + LOJAS NORDESTINA | APP SUITE ---
         brand_box = ctk.CTkFrame(header_box, fg_color="transparent")
-        brand_box.pack(side="left")
+        brand_box.pack(side="left", padx=(0, 8))
 
-        # Imagem do Logo Oficial
-        logo_path = os.path.join(self.base_dir, "assets", "logo_header.png")
-        if os.path.exists(logo_path):
-            try:
-                pil_logo = Image.open(logo_path)
-                self.header_logo_img = ctk.CTkImage(light_image=pil_logo, dark_image=pil_logo, size=(pil_logo.width, pil_logo.height))
-                logo_lbl = ctk.CTkLabel(brand_box, image=self.header_logo_img, text="")
-                logo_lbl.pack(side="left", padx=(0, 12))
-            except Exception as e:
-                print(f"Erro ao carregar imagem do logo: {e}")
+        # Imagem do Logo Oficial do Launcher (app_suite.png 1:1)
+        self.header_logo_img = _load_square_ctk_icon(self.base_dir, "assets/app_suite.png", 40)
+        if not self.header_logo_img:
+            logo_path = os.path.join(self.base_dir, "assets", "logo_header.png")
+            if os.path.exists(logo_path):
+                try:
+                    pil_logo = Image.open(logo_path).convert("RGBA")
+                    self.header_logo_img = ctk.CTkImage(light_image=pil_logo, dark_image=pil_logo, size=(40, 40))
+                except Exception as e:
+                    print(f"Erro ao carregar imagem do logo: {e}")
+        if self.header_logo_img:
+            logo_lbl = ctk.CTkLabel(brand_box, image=self.header_logo_img, text="", width=40, height=40)
+            logo_lbl.pack(side="left", padx=(0, 10))
 
         # Texto 'LOJAS NORDESTINA'
         title_lbl = ctk.CTkLabel(
             brand_box,
             text="LOJAS NORDESTINA",
-            font=ctk.CTkFont(family="Arial", size=18, weight="bold"),
+            font=ctk.CTkFont(family="Arial", size=16, weight="bold"),
             text_color=("#111827", "#f9fafb")
         )
         title_lbl.pack(side="left")
 
-        # Divisor vertical fino (idêntico ao print de referência ArtCraft)
-        divider = ctk.CTkFrame(brand_box, width=1, height=22, fg_color=("#E2E8F0", "#1F3A2E"))
-        divider.pack(side="left", padx=16)
+        # Divisor vertical fino
+        divider = ctk.CTkFrame(brand_box, width=1, height=20, fg_color=("#E2E8F0", "#1F3A2E"))
+        divider.pack(side="left", padx=10)
 
         # Nome da Suite de Aplicativos
         suite_lbl = ctk.CTkLabel(
             brand_box,
-            text="NORDESTINA APP SUITE",
-            font=ctk.CTkFont(family="Arial", size=12, weight="bold"),
+            text="APP SUITE",
+            font=ctk.CTkFont(family="Arial", size=11, weight="bold"),
             text_color=("#6b7280", "#9ca3af")
         )
         suite_lbl.pack(side="left")
 
-        # --- LADO DIREITO: CONTROLES (Tema, Cartões/Tabela, Verificar, Configurações) ---
+        # --- LADO DIREITO: CONTROLES (Tema, Cartões/Tabela, Verificar, Atualizar Todos, Configurações) ---
         ctrl_box = ctk.CTkFrame(header_box, fg_color="transparent")
         ctrl_box.pack(side="right")
 
@@ -795,33 +936,33 @@ class LauncherApp(ctk.CTk):
         self.btn_theme = ctk.CTkButton(
             ctrl_box,
             text=theme_icon_text,
-            width=90,
-            height=34,
+            width=82,
+            height=32,
             corner_radius=8,
             fg_color=("#F1F5F9", "#13261E"),
             hover_color=("#e5e7eb", "#1F3A2E"),
             text_color=("#1f2328", "#F0FDF4"),
             border_width=1,
             border_color=("#E2E8F0", "#1F3A2E"),
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=ctk.CTkFont(size=11, weight="bold"),
             command=self._toggle_theme
         )
-        self.btn_theme.pack(side="left", padx=(0, 12))
+        self.btn_theme.pack(side="left", padx=(0, 6))
 
         # Alternador Cartões / Tabela
         view_toggle_frame = ctk.CTkFrame(ctrl_box, fg_color=("#F1F5F9", "#13261E"), corner_radius=8)
-        view_toggle_frame.pack(side="left", padx=(0, 14))
+        view_toggle_frame.pack(side="left", padx=(0, 6))
 
         self.btn_view_cards = ctk.CTkButton(
             view_toggle_frame,
             text="🔲 Cartões",
-            width=85,
-            height=30,
+            width=76,
+            height=28,
             corner_radius=6,
             fg_color="#166534" if self.config.get("view_mode") == "cards" else "transparent",
             hover_color="#15803D",
             text_color="#ffffff" if self.config.get("view_mode") == "cards" else ("#24292f", "#F0FDF4"),
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=ctk.CTkFont(size=11, weight="bold"),
             command=lambda: self._set_view_mode("cards")
         )
         self.btn_view_cards.pack(side="left", padx=2, pady=2)
@@ -829,13 +970,13 @@ class LauncherApp(ctk.CTk):
         self.btn_view_table = ctk.CTkButton(
             view_toggle_frame,
             text="📋 Tabela",
-            width=85,
-            height=30,
+            width=72,
+            height=28,
             corner_radius=6,
             fg_color="#166534" if self.config.get("view_mode") == "table" else "transparent",
             hover_color="#15803D",
             text_color="#ffffff" if self.config.get("view_mode") == "table" else ("#24292f", "#F0FDF4"),
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=ctk.CTkFont(size=11, weight="bold"),
             command=lambda: self._set_view_mode("table")
         )
         self.btn_view_table.pack(side="left", padx=2, pady=2)
@@ -844,47 +985,47 @@ class LauncherApp(ctk.CTk):
         self.btn_refresh = ctk.CTkButton(
             ctrl_box,
             text="🔄 Verificar",
-            width=95,
-            height=34,
+            width=84,
+            height=32,
             corner_radius=8,
             fg_color=("#F1F5F9", "#13261E"),
             hover_color=("#e5e7eb", "#1F3A2E"),
             text_color=("#1f2328", "#F0FDF4"),
             border_width=1,
             border_color=("#E2E8F0", "#1F3A2E"),
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=ctk.CTkFont(size=11, weight="bold"),
             command=self.start_update_check
         )
-        self.btn_refresh.pack(side="left", padx=(0, 10))
+        self.btn_refresh.pack(side="left", padx=(0, 6))
 
         # Botão Atualizar Todos
         self.btn_update_all = ctk.CTkButton(
             ctrl_box,
             text="⚡ Atualizar Todos",
-            width=135,
-            height=34,
+            width=120,
+            height=32,
             corner_radius=8,
             fg_color="#166534",
             hover_color="#15803D",
             text_color="#ffffff",
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=ctk.CTkFont(size=11, weight="bold"),
             command=self.update_all_apps
         )
-        self.btn_update_all.pack(side="left", padx=(0, 10))
+        self.btn_update_all.pack(side="left", padx=(0, 6))
 
         # Botão Configurações
         self.btn_config = ctk.CTkButton(
             ctrl_box,
             text="⚙️ Configurações",
-            width=120,
-            height=34,
+            width=112,
+            height=32,
             corner_radius=8,
             fg_color=("#F1F5F9", "#13261E"),
             hover_color=("#e5e7eb", "#1F3A2E"),
             text_color=("#1f2328", "#F0FDF4"),
             border_width=1,
             border_color=("#E2E8F0", "#1F3A2E"),
-            font=ctk.CTkFont(size=12),
+            font=ctk.CTkFont(size=11),
             command=self._open_settings
         )
         self.btn_config.pack(side="left")
@@ -893,7 +1034,7 @@ class LauncherApp(ctk.CTk):
         self.launcher_banner = ctk.CTkFrame(self, fg_color=("#fff8c5", "#3b2b10"), height=42, corner_radius=0)
         self.launcher_banner_label = ctk.CTkLabel(
             self.launcher_banner,
-            text="🔔 Nova atualização do Hub Launcher disponível!",
+            text="🔔 Nova atualização da Nordestina App Suite disponível!",
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color=("#9a6700", "#ffd166")
         )
@@ -901,7 +1042,7 @@ class LauncherApp(ctk.CTk):
 
         self.btn_banner_update = ctk.CTkButton(
             self.launcher_banner,
-            text="Atualizar Launcher",
+            text="Atualizar Suite",
             height=26,
             width=130,
             corner_radius=6,
@@ -933,20 +1074,47 @@ class LauncherApp(ctk.CTk):
         )
         lbl_version_info.pack(side="right", padx=25, pady=6)
 
+    def _preload_all_icons(self):
+        """Pré-carrega todos os ícones PNG em cache de memória uma única vez na inicialização."""
+        _load_square_ctk_icon(self.base_dir, "assets/app_suite.png", 40)
+        for p in self.config.get("projects", []):
+            rel = _resolve_project_icon_rel(p)
+            if rel:
+                _load_square_ctk_icon(self.base_dir, rel, 80)
+                _load_square_ctk_icon(self.base_dir, rel, 24)
+                _load_square_ctk_icon(self.base_dir, rel, 48)
+
+    def _save_config_async(self):
+        """Salva configurações em segundo plano para nunca travar a thread da UI."""
+        cfg_snapshot = dict(self.config)
+        threading.Thread(target=lambda: config_manager.save_config(cfg_snapshot), daemon=True).start()
+
+    def _refresh_installed_cache_sync(self, projects=None):
+        """Atualiza cache em memória de apps instalados (deve rodar em background thread)."""
+        proj_list = projects if projects is not None else self.config.get("projects", [])
+        cache = {}
+        for p in proj_list:
+            pid = p["id"]
+            is_inst = installer_service.is_project_installed(
+                pid, p["name"], p.get("keywords"), p.get("fallback_exe")
+            )
+            ver = installer_service.read_installed_version(pid) or p.get("installed_version", "v1.0.0")
+            cache[pid] = {"installed": is_inst, "version": ver}
+        self._installed_cache = cache
+
     def _toggle_theme(self):
-        """Alterna entre modo escuro e claro."""
+        """Alterna entre modo escuro e claro instantaneamente usando tuplas (claro, escuro)."""
         new_mode = "light" if self.appearance_mode == "dark" else "dark"
         self.appearance_mode = new_mode
         ctk.set_appearance_mode(new_mode)
         self.config["appearance_mode"] = new_mode
-        config_manager.save_config(self.config)
-
         self.btn_theme.configure(text="🌙 Escuro" if new_mode == "dark" else "☀️ Claro")
-        self._render_view()
+        self._save_config_async()
 
     def _calculate_columns(self):
         """
-        Calcula o número de colunas: de 4 a 5 apps por linha (máximo 5) e os demais abaixo.
+        Calcula o número de colunas para cards horizontais mais largos:
+        máximo 4 colunas (>= 1360 px), ajustando para 3 ou 2 em janelas menores.
         """
         try:
             w = self.winfo_width()
@@ -957,34 +1125,46 @@ class LauncherApp(ctk.CTk):
             try:
                 w = self.winfo_screenwidth()
             except Exception:
-                w = 1200
+                w = 1366
 
-        # Para telas >= 1440px (como Full HD 1920 e 1536x864): exatamente 5 colunas
-        # Para telas entre 1080px e 1440px: 4 colunas
-        # Para telas menores: 3 ou 2
-        # Máximo absoluto de 5 colunas por linha para não cortar nenhum aplicativo!
-        if w >= 1440:
-            return 5
-        elif w >= 1080:
+        if w >= 1360:
             return 4
-        elif w >= 800:
+        elif w >= 1040:
             return 3
         else:
             return 2
 
     def _on_window_configure(self, event):
-        """Re-organiza os cartões dinamicamente quando a tela é maximizada ou redimensionada."""
+        """Re-organiza os cartões somente quando a LARGURA muda (ignora simples arrasto x/y)."""
         if event.widget == self:
+            new_w = event.width
+            if new_w == self._last_window_width:
+                return
+            self._last_window_width = new_w
             if self._resize_job:
                 self.after_cancel(self._resize_job)
-            self._resize_job = self.after(120, self._check_column_reflow)
+            self._resize_job = self.after(180, self._check_column_reflow)
 
     def _check_column_reflow(self):
+        self._resize_job = None
         new_cols = self._calculate_columns()
         if self._current_columns != new_cols:
             self._current_columns = new_cols
             if self.config.get("view_mode", "cards") == "cards":
-                self._render_view()
+                self._reflow_existing_cards(new_cols)
+
+    def _reflow_existing_cards(self, cols):
+        """Reposiciona os cards já criados na grade sem destruir/recriar widgets."""
+        if not self.app_cards:
+            return
+        for idx, pid in enumerate(self._installed_order):
+            card = self.app_cards.get(pid)
+            if card and card.winfo_exists():
+                card.grid_configure(row=idx // cols, column=idx % cols)
+        for idx, pid in enumerate(self._available_order):
+            card = self.app_cards.get(pid)
+            if card and card.winfo_exists():
+                card.grid_configure(row=idx // cols, column=idx % cols)
 
     def _set_view_mode(self, mode):
         self.config["view_mode"] = mode
@@ -1014,13 +1194,24 @@ class LauncherApp(ctk.CTk):
         available_list = []
 
         for p in projects:
-            installed = installer_service.is_project_installed(
-                p["id"], p["name"], p.get("keywords"), p.get("fallback_exe")
-            )
+            cached = self._installed_cache.get(p["id"])
+            if cached is not None:
+                installed = cached["installed"]
+            else:
+                installed = installer_service.is_project_installed(
+                    p["id"], p["name"], p.get("keywords"), p.get("fallback_exe")
+                )
+                self._installed_cache[p["id"]] = {
+                    "installed": installed,
+                    "version": installer_service.read_installed_version(p["id"]) or p.get("installed_version", "v1.0.0"),
+                }
             if installed:
                 installed_list.append(p)
             else:
                 available_list.append(p)
+
+        self._installed_order = [p["id"] for p in installed_list]
+        self._available_order = [p["id"] for p in available_list]
 
         if mode == "cards":
             self._render_cards_mode(installed_list, available_list)
@@ -1054,12 +1245,15 @@ class LauncherApp(ctk.CTk):
                 col = idx % cols
                 row = idx // cols
                 r_info = self.releases_cache.get(p["id"])
+                cached_ver = (self._installed_cache.get(p["id"]) or {}).get("version")
                 card = SquareAppCard(
                     grid_frame1,
                     project_data=p,
                     is_installed=True,
                     release_info=r_info,
-                    on_action=self._handle_action
+                    on_action=self._handle_action,
+                    base_dir=self.base_dir,
+                    installed_version=cached_ver
                 )
                 self.app_cards[p["id"]] = card
                 card.grid(row=row, column=col, padx=10, pady=10, sticky="nw")
@@ -1092,12 +1286,15 @@ class LauncherApp(ctk.CTk):
                 col = idx % cols
                 row = idx // cols
                 r_info = self.releases_cache.get(p["id"])
+                cached_ver = (self._installed_cache.get(p["id"]) or {}).get("version")
                 card = SquareAppCard(
                     grid_frame2,
                     project_data=p,
                     is_installed=False,
                     release_info=r_info,
-                    on_action=self._handle_action
+                    on_action=self._handle_action,
+                    base_dir=self.base_dir,
+                    installed_version=cached_ver
                 )
                 self.app_cards[p["id"]] = card
                 card.grid(row=row, column=col, padx=10, pady=10, sticky="nw")
@@ -1138,7 +1335,12 @@ class LauncherApp(ctk.CTk):
 
                 name_frame = ctk.CTkFrame(row, fg_color="transparent", width=240)
                 name_frame.pack(side="left", padx=(15, 10), fill="y")
-                ctk.CTkLabel(name_frame, text=f"{p.get('icon_emoji', '📊')} {p['name']}", font=ctk.CTkFont(size=12, weight="bold"), text_color=("#1f2328", "#F0FDF4"), anchor="w").pack(anchor="w", pady=(8, 0))
+                row_icon = _load_square_ctk_icon(self.base_dir, _resolve_project_icon_rel(p), 24)
+                if row_icon:
+                    ctk.CTkLabel(name_frame, image=row_icon, text="", width=24, height=24).pack(side="left", padx=(0, 8), pady=10)
+                    ctk.CTkLabel(name_frame, text=p["name"], font=ctk.CTkFont(size=12, weight="bold"), text_color=("#1f2328", "#F0FDF4"), anchor="w").pack(side="left", pady=10)
+                else:
+                    ctk.CTkLabel(name_frame, text=f"{p.get('icon_emoji', '📊')} {p['name']}", font=ctk.CTkFont(size=12, weight="bold"), text_color=("#1f2328", "#F0FDF4"), anchor="w").pack(anchor="w", pady=(8, 0))
 
                 r_info = self.releases_cache.get(p["id"]) or {}
                 curr_ver = installer_service.read_installed_version(p["id"]) or p.get("installed_version", "v1.0.0")
@@ -1211,6 +1413,7 @@ class LauncherApp(ctk.CTk):
                     self,
                     project_name=project_name,
                     icon_emoji=project_data.get("icon_emoji", "🏢"),
+                    icon_image=_resolve_project_icon_rel(project_data),
                     estimated_seconds=8,
                     on_complete=on_done
                 )
@@ -1223,12 +1426,14 @@ class LauncherApp(ctk.CTk):
                         project_data.get("fallback_exe")
                     )
                     if not ok:
-                        self.after(0, lambda: messagebox.showerror("Erro ao Abrir", f"{msg}"))
-                        self.after(0, lambda: self._clear_project_progress(project_id))
-                        try:
-                            startup_dlg.close_dialog()
-                        except Exception:
-                            pass
+                        def _on_launch_err():
+                            try:
+                                startup_dlg.close_dialog()
+                            except Exception:
+                                pass
+                            self._clear_project_progress(project_id)
+                            messagebox.showerror("Erro ao Abrir", f"{msg}")
+                        self.after(0, _on_launch_err)
 
                 threading.Thread(target=run_launch, daemon=True).start()
             else:
@@ -1249,7 +1454,7 @@ class LauncherApp(ctk.CTk):
                 threading.Thread(target=run_quick, daemon=True).start()
 
         elif action_type in ["install", "update"]:
-            self._do_install_or_update(project_data, release_info)
+            self._do_install_or_update(project_data, release_info, is_first_install=(action_type == "install"))
 
     def _update_project_progress(self, project_id, fraction, text=""):
         try:
@@ -1268,11 +1473,18 @@ class LauncherApp(ctk.CTk):
         except Exception:
             pass
 
-    def _do_install_or_update(self, project_data, release_info, on_complete=None):
+    def _do_install_or_update(self, project_data, release_info, on_complete=None, is_first_install=False):
         """Baixa o zip/exe da release privada automaticamente com progresso e instala!"""
         if not release_info:
             messagebox.showwarning("Aviso", "Aguarde a checagem com o GitHub ser concluída.")
             return
+
+        create_shortcut_opt = None
+        if is_first_install:
+            create_shortcut_opt = messagebox.askyesno(
+                "Atalho na Área de Trabalho",
+                f"Deseja criar um atalho de '{project_data['name']}' na sua Área de Trabalho?"
+            )
 
         assets = release_info.get("assets", [])
         tag_name = release_info.get("tag_name", "v1.0.0")
@@ -1288,70 +1500,154 @@ class LauncherApp(ctk.CTk):
             return
 
         token = self.config.get("github_token", "")
-        asset = github_service.find_asset_for_download(assets, preferred_name=project_data.get("name")) or assets[0]
+        p_id = project_data["id"]
+        is_static_db_app = p_id in installer_service.STATIC_DB_APPS
+        db_asset = None
+        if is_static_db_app:
+            split = github_service.find_split_assets(
+                assets,
+                preferred_name=project_data.get("name"),
+                exclude_setup=True,
+            )
+            asset = split["app"] or github_service.find_asset_for_download(
+                assets,
+                preferred_name=project_data.get("name"),
+                exclude_setup=True,
+            ) or assets[0]
+            if not installer_service.has_local_static_db(p_id) and split["db"]:
+                db_asset = split["db"]
+        else:
+            asset = github_service.find_asset_for_download(
+                assets,
+                preferred_name=project_data.get("name"),
+                exclude_setup=True,
+            ) or assets[0]
         download_url = asset.get("url") if (token and asset.get("url")) else asset.get("browser_download_url")
         asset_name = asset.get("name", "app.zip")
-        p_id = project_data["id"]
-        self.lbl_status.configure(text=f"Baixando {asset_name} ({tag_name})...")
+        label_extra = " (+ banco compactado)" if db_asset else (" (apenas atualização)" if is_static_db_app else "")
+        self.lbl_status.configure(text=f"Baixando {asset_name} ({tag_name}){label_extra}...")
         self.btn_refresh.configure(state="disabled")
         if hasattr(self, "btn_update_all"):
             self.btn_update_all.configure(state="disabled")
 
         def _worker():
             temp_dir = tempfile.gettempdir()
-            dest_temp_path = os.path.join(temp_dir, asset_name)
+            dest_temp_path = os.path.join(temp_dir, os.path.basename(asset_name))
+            db_temp_path = None
 
-            def _progress(fraction, downloaded=0, total_size=0):
-                if total_size > 0:
-                    mb_down = downloaded / (1024 * 1024)
-                    mb_total = total_size / (1024 * 1024)
-                    pct = int(fraction * 100)
-                    text = f"Baixando: {pct}% ({mb_down:.1f}/{mb_total:.1f} MB)"
-                else:
-                    text = f"Baixando: {int(fraction * 100)}%"
-                self.after(0, lambda f=fraction, t=text: self._update_project_progress(p_id, f, t))
-
-            ok, msg = github_service.download_release_asset(download_url, dest_temp_path, token=token, progress_callback=_progress)
-            if not ok:
-                def _err():
-                    self._clear_project_progress(p_id)
-                    messagebox.showerror("Erro no Download", f"Falha ao baixar da release privada:\n{msg}")
-                    self.lbl_status.configure(text="Falha no download.")
-                    self.btn_refresh.configure(state="normal")
-                    if hasattr(self, "btn_update_all"):
-                        self.btn_update_all.configure(state="normal")
-                self.after(0, _err)
-                return
-
-            self.after(0, lambda: self._update_project_progress(p_id, 1.0, "Instalando e criando atalhos..."))
-            self.lbl_status.configure(text=f"Instalando {project_data['name']}...")
-            ok_inst, exe_path = installer_service.install_or_update_package(
-                project_data["id"],
-                project_data["name"],
-                dest_temp_path,
-                tag_name
-            )
-
-            try:
-                if os.path.exists(dest_temp_path):
-                    os.remove(dest_temp_path)
-            except Exception:
-                pass
-
-            def _success():
+            def _restore_buttons():
                 self._clear_project_progress(p_id)
                 self.btn_refresh.configure(state="normal")
                 if hasattr(self, "btn_update_all"):
                     self.btn_update_all.configure(state="normal")
-                self.lbl_status.configure(text=f"✔ {project_data['name']} instalado com sucesso!")
-                messagebox.showinfo(
-                    "Sucesso!",
-                    f"O projeto '{project_data['name']}' foi instalado/atualizado com sucesso na versão {tag_name}!\n\nO atalho foi criado/atualizado na sua Área de Trabalho."
+
+            try:
+                def _progress(fraction, downloaded=0, total_size=0, prefix="Baixando"):
+                    if total_size > 0:
+                        mb_down = downloaded / (1024 * 1024)
+                        mb_total = total_size / (1024 * 1024)
+                        pct = int(fraction * 100)
+                        text = f"{prefix}: {pct}% ({mb_down:.1f}/{mb_total:.1f} MB)"
+                    else:
+                        text = f"{prefix}: {int(fraction * 100)}%"
+                    self.after(0, lambda f=fraction, t=text: self._update_project_progress(p_id, f, t))
+
+                ok, msg = github_service.download_release_asset(download_url, dest_temp_path, token=token, progress_callback=_progress)
+                if not ok:
+                    def _err(m=msg):
+                        _restore_buttons()
+                        messagebox.showerror("Erro no Download", f"Falha ao baixar da release privada:\n{m}")
+                        self.lbl_status.configure(text="Falha no download.")
+                    self.after(0, _err)
+                    return
+
+                if db_asset:
+                    db_url = db_asset.get("url") if (token and db_asset.get("url")) else db_asset.get("browser_download_url")
+                    db_name = db_asset.get("name", f"{p_id}_db.xz")
+                    db_temp_path = os.path.join(temp_dir, os.path.basename(db_name))
+                    self.after(0, lambda n=db_name: self.lbl_status.configure(text=f"Primeira instalação: baixando banco compactado {n}..."))
+                    ok_db, msg_db = github_service.download_release_asset(
+                        db_url,
+                        db_temp_path,
+                        token=token,
+                        progress_callback=lambda f, d=0, t=0: _progress(f, d, t, prefix="Banco"),
+                    )
+                    if not ok_db:
+                        def _db_err(m=msg_db):
+                            _restore_buttons()
+                            messagebox.showerror("Erro no Download do Banco", f"Falha ao baixar banco compactado:\n{m}")
+                            self.lbl_status.configure(text="Falha no download do banco.")
+                        self.after(0, _db_err)
+                        return
+
+                    self.after(0, lambda: (
+                        self._update_project_progress(p_id, 1.0, "Descompactando banco..."),
+                        self.lbl_status.configure(text=f"Descompactando banco de {project_data['name']}...")
+                    ))
+                    ok_ext, err_ext = installer_service.install_compressed_db(p_id, db_temp_path, db_version=tag_name)
+                    try:
+                        if db_temp_path and os.path.exists(db_temp_path):
+                            os.remove(db_temp_path)
+                    except Exception:
+                        pass
+                    if not ok_ext:
+                        def _ext_err(m=err_ext):
+                            _restore_buttons()
+                            messagebox.showerror("Erro no Banco", f"Não foi possível descompactar o banco:\n{m}")
+                            self.lbl_status.configure(text="Falha ao descompactar banco.")
+                        self.after(0, _ext_err)
+                        return
+
+                self.after(0, lambda: (
+                    self._update_project_progress(p_id, 1.0, "Instalando..."),
+                    self.lbl_status.configure(text=f"Instalando {project_data['name']}...")
+                ))
+                ok_inst, inst_result = installer_service.install_or_update_package(
+                    project_data["id"],
+                    project_data["name"],
+                    dest_temp_path,
+                    tag_name,
+                    create_shortcut=create_shortcut_opt,
+                    keywords=project_data.get("keywords"),
                 )
-                self._render_view()
-                if on_complete:
-                    on_complete()
-            self.after(0, _success)
+
+                if not ok_inst:
+                    def _inst_err(err=inst_result):
+                        _restore_buttons()
+                        self.lbl_status.configure(text=f"Falha ao instalar {project_data['name']}.")
+                        messagebox.showerror("Erro na Instalação", f"Não foi possível instalar '{project_data['name']}':\n{err}")
+                    self.after(0, _inst_err)
+                    return
+
+                def _success():
+                    _restore_buttons()
+                    self.lbl_status.configure(text=f"✔ {project_data['name']} instalado com sucesso!")
+                    if create_shortcut_opt is True:
+                        extra_msg = "\n\nO atalho foi criado na sua Área de Trabalho."
+                    elif create_shortcut_opt is False:
+                        extra_msg = "\n\nNenhum atalho foi criado na Área de Trabalho. Você pode abri-lo sempre pelo Nordestina App Suite."
+                    else:
+                        extra_msg = "\n\nSe você já tinha atalho na Área de Trabalho, ele foi atualizado automaticamente."
+                    messagebox.showinfo(
+                        "Sucesso!",
+                        f"O projeto '{project_data['name']}' foi instalado/atualizado com sucesso na versão {tag_name}!{extra_msg}"
+                    )
+                    self._render_view()
+                    if on_complete:
+                        on_complete()
+                self.after(0, _success)
+            except Exception as exc:
+                def _unexpected(e=exc):
+                    _restore_buttons()
+                    self.lbl_status.configure(text="Erro inesperado na instalação.")
+                    messagebox.showerror("Erro Inesperado", f"Ocorreu um erro ao instalar '{project_data['name']}':\n{e}")
+                self.after(0, _unexpected)
+            finally:
+                try:
+                    if os.path.exists(dest_temp_path):
+                        os.remove(dest_temp_path)
+                except Exception:
+                    pass
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -1365,6 +1661,8 @@ class LauncherApp(ctk.CTk):
         to_update = []
         for p in projects:
             p_id = p["id"]
+            if not installer_service.is_project_installed(p_id, p["name"], p.get("keywords"), p.get("fallback_exe")):
+                continue
             r_info = self.releases_cache.get(p_id)
             if not r_info or not r_info.get("success"):
                 continue
@@ -1406,19 +1704,38 @@ class LauncherApp(ctk.CTk):
                     fail_count += 1
                     continue
 
-                asset = github_service.find_asset_for_download(assets, preferred_name=p_name) or assets[0]
+                db_asset = None
+                if p_id in installer_service.STATIC_DB_APPS:
+                    split = github_service.find_split_assets(
+                        assets,
+                        preferred_name=p_name,
+                        exclude_setup=True,
+                    )
+                    asset = split["app"] or github_service.find_asset_for_download(
+                        assets,
+                        preferred_name=p_name,
+                        exclude_setup=True,
+                    ) or assets[0]
+                    if not installer_service.has_local_static_db(p_id) and split["db"]:
+                        db_asset = split["db"]
+                else:
+                    asset = github_service.find_asset_for_download(
+                        assets,
+                        preferred_name=p_name,
+                        exclude_setup=True,
+                    ) or assets[0]
                 download_url = asset.get("url") if (token and asset.get("url")) else asset.get("browser_download_url")
                 asset_name = asset.get("name", f"{p_id}.zip")
                 dest_temp_path = os.path.join(tempfile.gettempdir(), asset_name)
 
-                def _prog(fraction, downloaded=0, total_size=0, cur_pid=p_id):
+                def _prog(fraction, downloaded=0, total_size=0, cur_pid=p_id, prefix="Baixando"):
                     if total_size > 0:
                         mb_d = downloaded / (1024 * 1024)
                         mb_t = total_size / (1024 * 1024)
                         pct = int(fraction * 100)
-                        t = f"Baixando: {pct}% ({mb_d:.1f}/{mb_t:.1f} MB)"
+                        t = f"{prefix}: {pct}% ({mb_d:.1f}/{mb_t:.1f} MB)"
                     else:
-                        t = f"Baixando: {int(fraction * 100)}%"
+                        t = f"{prefix}: {int(fraction * 100)}%"
                     self.after(0, lambda f=fraction, txt=t, pid=cur_pid: self._update_project_progress(pid, f, txt))
 
                 ok, err = github_service.download_release_asset(download_url, dest_temp_path, token=token, progress_callback=_prog)
@@ -1426,6 +1743,24 @@ class LauncherApp(ctk.CTk):
                     fail_count += 1
                     self.after(0, lambda pid=p_id: self._clear_project_progress(pid))
                     continue
+
+                if db_asset:
+                    db_url = db_asset.get("url") if (token and db_asset.get("url")) else db_asset.get("browser_download_url")
+                    db_tmp = os.path.join(tempfile.gettempdir(), os.path.basename(db_asset.get("name", f"{p_id}_db.xz")))
+                    ok_db, _ = github_service.download_release_asset(
+                        db_url,
+                        db_tmp,
+                        token=token,
+                        progress_callback=lambda f, d=0, t=0, cp=p_id: _prog(f, d, t, cur_pid=cp, prefix="Banco"),
+                    )
+                    if ok_db:
+                        self.after(0, lambda pid=p_id: self._update_project_progress(pid, 1.0, "Descompactando banco..."))
+                        installer_service.install_compressed_db(p_id, db_tmp, db_version=tag_name)
+                    try:
+                        if os.path.exists(db_tmp):
+                            os.remove(db_tmp)
+                    except Exception:
+                        pass
 
                 self.after(0, lambda pid=p_id: self._update_project_progress(pid, 1.0, "Instalando..."))
                 ok_inst, _ = installer_service.install_or_update_package(p_id, p_name, dest_temp_path, tag_name)
@@ -1487,11 +1822,12 @@ class LauncherApp(ctk.CTk):
 
             self.releases_cache[proj["id"]] = res
 
+            is_inst = installer_service.is_project_installed(proj["id"], proj["name"], proj.get("keywords"), proj.get("fallback_exe"))
+            curr_ver = installer_service.read_installed_version(proj["id"]) or proj.get("installed_version", "v1.0.0")
+            self._installed_cache[proj["id"]] = {"installed": is_inst, "version": curr_ver}
+
             if res.get("success"):
                 tag = res.get("tag_name")
-                curr_ver = installer_service.read_installed_version(proj["id"]) or proj.get("installed_version", "v1.0.0")
-                is_inst = installer_service.is_project_installed(proj["id"], proj["name"], proj.get("keywords"), proj.get("fallback_exe"))
-
                 if is_inst and github_service.is_newer_version(tag, curr_ver):
                     if self.last_notified.get(proj["id"]) != tag:
                         self.last_notified[proj["id"]] = tag
@@ -1551,7 +1887,11 @@ class LauncherApp(ctk.CTk):
         assets = self.launcher_update_info.get("assets", [])
         html_url = self.launcher_update_info.get("html_url", "")
 
-        asset = github_service.find_asset_for_download(assets, preferred_name="NordestinaAppSuite")
+        asset = github_service.find_asset_for_download(
+            assets,
+            preferred_name="NordestinaAppSuite",
+            exclude_setup=True,
+        )
         if not asset:
             resp = messagebox.askyesno(
                 "Nenhum executável anexado",
@@ -1682,7 +2022,7 @@ class LauncherApp(ctk.CTk):
     def _schedule_auto_check(self):
         interval_min = self.config.get("check_interval_minutes", 60)
         delay_ms = max(interval_min * 60 * 1000, 60000)
-        self.after(delay_ms, self._on_auto_check)
+        self._auto_check_job = self.after(delay_ms, self._on_auto_check)
 
     def _on_auto_check(self):
         self.start_update_check()
@@ -1706,9 +2046,11 @@ class LauncherApp(ctk.CTk):
         if self.tray_icon:
             return
         import pystray
-        png_path = os.path.join(self.base_dir, "assets", "app_icon.png")
+        png_path = os.path.join(self.base_dir, "assets", "app_suite.png")
+        if not os.path.exists(png_path):
+            png_path = os.path.join(self.base_dir, "assets", "app_icon.png")
         if os.path.exists(png_path):
-            image = Image.open(png_path).convert('RGB')
+            image = Image.open(png_path).convert('RGBA')
         else:
             image = Image.new('RGB', (64, 64), color=(31, 111, 235))
             draw = ImageDraw.Draw(image)
@@ -1729,11 +2071,28 @@ class LauncherApp(ctk.CTk):
         self.focus_force()
 
     def _exit_app(self, icon=None, item=None):
+        if self._auto_check_job:
+            try:
+                self.after_cancel(self._auto_check_job)
+            except Exception:
+                pass
         if self.tray_icon:
-            self.tray_icon.stop()
+            try:
+                self.tray_icon.stop()
+            except Exception:
+                pass
         self.after(0, self.destroy)
 
 
 if __name__ == "__main__":
+    if not acquire_single_instance_lock():
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showinfo(
+            "Nordestina App Suite",
+            "A Nordestina App Suite já está aberta!\n\nVerifique o ícone perto do relógio do Windows (Bandeja do Sistema) ou na barra de tarefas."
+        )
+        root.destroy()
+        sys.exit(0)
     app = LauncherApp()
     app.mainloop()

@@ -37,7 +37,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
@@ -46,5 +46,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['assets/app_icon.ico'],
+    version='D:/PROGRAMACOES/ICOMPANY/SUITE NORDESTINA/build/version_info.txt',
+    icon=['D:/PROGRAMACOES/ICOMPANY/SUITE NORDESTINA/assets/app_suite.ico'],
 )

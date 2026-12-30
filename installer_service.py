@@ -1,33 +1,64 @@
 import os
+import re
 import sys
-import glob
 import json
 import zipfile
 import shutil
 import tempfile
 import subprocess
 
+CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+
+def _sanitize_filename(name):
+    """Remove caracteres inválidos para nomes de arquivo no Windows."""
+    cleaned = re.sub(r'[<>:"/\\|?*]', '_', str(name).strip())
+    return cleaned.rstrip('. ') or "app"
+
+
+def _ps_quote(value):
+    """Escapa uma string para uso seguro entre aspas simples no PowerShell."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _get_real_windows_desktop():
+    """Retorna o caminho real da Área de Trabalho do Windows (respeita OneDrive)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        p = res.stdout.strip()
+        if p and os.path.isdir(p):
+            return p
+    except Exception:
+        pass
+    return None
+
+
 def get_desktop_paths():
-    """Retorna os possíveis caminhos da Área de Trabalho (padrão e OneDrive)."""
+    """Retorna os possíveis caminhos da Área de Trabalho (real do Shell, padrão e OneDrive)."""
     paths = []
+    real_desktop = _get_real_windows_desktop()
+    if real_desktop:
+        paths.append(real_desktop)
+
     user_profile = os.environ.get("USERPROFILE", "")
     if user_profile:
-        # Padrão
-        p1 = os.path.join(user_profile, "Desktop")
-        if os.path.exists(p1) and p1 not in paths:
-            paths.append(p1)
-        # OneDrive
-        p2 = os.path.join(user_profile, "OneDrive", "Desktop")
-        if os.path.exists(p2) and p2 not in paths:
-            paths.append(p2)
-        # OneDrive em Português
-        p3 = os.path.join(user_profile, "OneDrive", "Área de Trabalho")
-        if os.path.exists(p3) and p3 not in paths:
-            paths.append(p3)
-        # Área de trabalho em Português
-        p4 = os.path.join(user_profile, "Área de Trabalho")
-        if os.path.exists(p4) and p4 not in paths:
-            paths.append(p4)
+        for rel in (
+            ("Desktop",),
+            ("OneDrive", "Desktop"),
+            ("OneDrive", "Área de Trabalho"),
+            ("Área de Trabalho",),
+        ):
+            p = os.path.join(user_profile, *rel)
+            if os.path.exists(p) and p not in paths:
+                paths.append(p)
     public_desktop = os.environ.get("PUBLIC", "")
     if public_desktop:
         p5 = os.path.join(public_desktop, "Desktop")
@@ -86,14 +117,105 @@ def read_installed_version(project_id):
             pass
     return None
 
+STATIC_DB_APPS = {
+    "cic": {
+        "subdir": "banco",
+        "marker_file": os.path.join("banco", "cic_consultas.db"),
+    },
+    "mysoft": {
+        "subdir": "DATA",
+        "marker_file": os.path.join("DATA", "A_CLIENT.pkl"),
+    },
+}
+
+
+def has_local_static_db(project_id):
+    """Retorna True se o banco estático local (CIC ou MySoft) já existir no disco."""
+    cfg = STATIC_DB_APPS.get(project_id)
+    if not cfg:
+        return True
+    install_dir = get_project_install_dir(project_id)
+    marker = os.path.join(install_dir, cfg["marker_file"])
+    return os.path.exists(marker) and os.path.getsize(marker) > 0
+
+
+def install_compressed_db(project_id, archive_path, db_version=""):
+    """
+    Descompacta o banco estático (.db.xz, .tar.xz, .xz ou .zip) na pasta persistente do app.
+    Protege contra path traversal.
+    """
+    cfg = STATIC_DB_APPS.get(project_id)
+    if not cfg:
+        return False, "Este aplicativo não utiliza banco estático separado."
+
+    import lzma
+    import tarfile
+
+    install_dir = get_project_install_dir(project_id)
+    target_dir = os.path.abspath(os.path.join(install_dir, cfg["subdir"]))
+    os.makedirs(target_dir, exist_ok=True)
+    name_l = os.path.basename(archive_path).lower()
+
+    try:
+        if name_l.endswith(".tar.xz"):
+            with tarfile.open(archive_path, mode="r:xz") as tar:
+                for member in tar.getmembers():
+                    dest = os.path.abspath(os.path.join(target_dir, member.name))
+                    if os.path.commonpath([target_dir, dest]) != target_dir:
+                        return False, f"Pacote de banco inválido (caminho inseguro: {member.name})."
+                tar.extractall(target_dir)
+        elif name_l.endswith(".db.xz") or name_l.endswith(".sqlite.xz"):
+            out_file = os.path.join(install_dir, cfg["marker_file"])
+            os.makedirs(os.path.dirname(out_file), exist_ok=True)
+            with lzma.open(archive_path, "rb") as src, open(out_file, "wb") as dst:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
+        elif name_l.endswith(".zip"):
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                for member in zf.infolist():
+                    dest = os.path.abspath(os.path.join(target_dir, member.filename))
+                    if os.path.commonpath([target_dir, dest]) != target_dir:
+                        return False, f"Pacote de banco inválido (caminho inseguro: {member.filename})."
+                zf.extractall(target_dir)
+        else:
+            return False, f"Formato de banco compactado não suportado: {name_l}"
+
+        # Registra metadados da versão do banco no version.json
+        v_file = get_version_file_path(project_id)
+        meta = {}
+        if os.path.exists(v_file):
+            try:
+                with open(v_file, "r", encoding="utf-8") as f:
+                    meta = json.load(f)
+            except Exception:
+                meta = {}
+        meta["db_installed"] = True
+        if db_version:
+            meta["db_version"] = db_version
+        with open(v_file, "w", encoding="utf-8") as f:
+            json.dump(meta, f, indent=4)
+
+        return True, target_dir
+    except Exception as e:
+        return False, f"Falha ao descompactar banco de dados: {e}"
+
+
 def write_installed_version(project_id, version_str, exe_path=""):
-    """Grava a versão instalada e o caminho do executável."""
+    """Grava a versão instalada e o caminho do executável preservando metadados do banco estático."""
     install_dir = get_project_install_dir(project_id)
     os.makedirs(install_dir, exist_ok=True)
     v_file = get_version_file_path(project_id)
+    data = {}
+    if os.path.exists(v_file):
+        try:
+            with open(v_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+    data["version"] = version_str
+    data["exe_path"] = exe_path
     try:
         with open(v_file, "w", encoding="utf-8") as f:
-            json.dump({"version": version_str, "exe_path": exe_path}, f, indent=4)
+            json.dump(data, f, indent=4)
     except Exception as e:
         print(f"Erro ao salvar versão instalada: {e}")
 
@@ -163,10 +285,31 @@ def is_project_installed(project_id, project_name, keywords=None, fallback_exe=N
     if fallback_exe and os.path.exists(fallback_exe):
         return True
 
+    if project_id == "producao":
+        # Para 'producao', ignora instalações antigas corrompidas que só têm o INSTALAR.exe
+        app_sub_exe = os.path.join(get_project_install_dir(project_id), "app", "LEVANTAMENTO_DIARIO.exe")
+        legacy_exe = _get_producao_installed_exe()
+        return os.path.exists(app_sub_exe) or os.path.exists(legacy_exe)
+
     install_dir = get_project_install_dir(project_id)
     v_file = get_version_file_path(project_id)
     if os.path.exists(install_dir) and os.path.exists(v_file):
-        return True
+        try:
+            with open(v_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                exe_path = data.get("exe_path", "")
+                if exe_path and os.path.exists(exe_path):
+                    return True
+        except Exception:
+            pass
+        # Se o exe_path salvo não existir mais, verifica se há algum .exe na pasta
+        try:
+            for root, _, files in os.walk(install_dir):
+                for fn in files:
+                    if fn.lower().endswith(".exe") and not fn.lower().startswith("uninstall"):
+                        return True
+        except Exception:
+            pass
 
     # Verifica na área de trabalho
     shortcut = find_desktop_shortcut(project_name, keywords)
@@ -175,30 +318,54 @@ def is_project_installed(project_id, project_name, keywords=None, fallback_exe=N
 
     return False
 
+def refresh_windows_icon_cache():
+    """Força o Windows Explorer a recarregar o cache de ícones após atualizar executáveis/atalhos."""
+    if sys.platform != "win32":
+        return
+    try:
+        subprocess.run(
+            ["ie4uinit.exe", "-show"],
+            capture_output=True,
+            timeout=5,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except Exception:
+        pass
+
+
 def create_desktop_shortcut(target_exe_path, shortcut_name, arguments="", icon_path="", working_dir=""):
     """
     Cria ou atualiza um atalho (.lnk) na Área de Trabalho usando PowerShell nativo.
+    Quando icon_path não é informado, força o ícone embutido no próprio executável (,0)
+    para sobrescrever eventuais caminhos de ícones antigos salvos no atalho.
     """
     desktops = get_desktop_paths()
     if not desktops:
         return None
     desktop = desktops[0]
-    shortcut_path = os.path.join(desktop, f"{shortcut_name}.lnk")
+    safe_name = _sanitize_filename(shortcut_name)
+    shortcut_path = os.path.join(desktop, f"{safe_name}.lnk")
 
     work_dir = working_dir if working_dir else os.path.dirname(target_exe_path)
-    icon_line = f"$Shortcut.IconLocation = '{icon_path}'" if icon_path else ""
+    effective_icon = icon_path if icon_path else f"{target_exe_path},0"
+    icon_line = f"$Shortcut.IconLocation = {_ps_quote(effective_icon)}"
 
     ps_script = f"""
     $WshShell = New-Object -comObject WScript.Shell
-    $Shortcut = $WshShell.CreateShortcut('{shortcut_path}')
-    $Shortcut.TargetPath = '{target_exe_path}'
-    $Shortcut.WorkingDirectory = '{work_dir}'
-    $Shortcut.Arguments = '{arguments}'
+    $Shortcut = $WshShell.CreateShortcut({_ps_quote(shortcut_path)})
+    $Shortcut.TargetPath = {_ps_quote(target_exe_path)}
+    $Shortcut.WorkingDirectory = {_ps_quote(work_dir)}
+    $Shortcut.Arguments = {_ps_quote(arguments)}
     {icon_line}
     $Shortcut.Save()
     """
     try:
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], check=True, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            check=True,
+            capture_output=True,
+            creationflags=CREATE_NO_WINDOW
+        )
         return shortcut_path
     except Exception as e:
         print(f"Erro ao criar atalho na área de trabalho: {e}")
@@ -332,7 +499,59 @@ def install_launcher_desktop_shortcut():
         working_dir=base_dir
     )
 
-def install_or_update_package(project_id, project_name, downloaded_file_path, version_tag):
+def _get_producao_installed_exe():
+    """Caminho padrão do executável real do Levantamento Diário de Produção."""
+    return os.path.join(
+        os.environ.get("LOCALAPPDATA", ""),
+        "LojasNordestina",
+        "LevantamentoDiario",
+        "LEVANTAMENTO_DIARIO.exe",
+    )
+
+
+def _run_producao_installer(installer_exe, work_dir):
+    """
+    Executa o instalador de console do Levantamento Diário de Produção de forma silenciosa,
+    enviando ENTER para encerrar o prompt final 'Pressione ENTER para fechar...'.
+    """
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "LEVANTAMENTO_DIARIO.exe"],
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        subprocess.run(
+            [installer_exe],
+            input="\n",
+            text=True,
+            capture_output=True,
+            timeout=180,
+            cwd=work_dir,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except Exception as e:
+        print(f"Aviso ao executar instalador de produção: {e}")
+
+
+def _get_clean_env_for_relaunch():
+    """Remove variáveis internas do PyInstaller (_MEIPASS2, _PYI_*, etc.) para evitar erro 'Failed to load Python DLL'."""
+    env = os.environ.copy()
+    for k in list(env.keys()):
+        if k.upper().startswith(("_MEIPASS", "_PYI_")) or k.upper() in ("PYTHONHOME", "PYTHONPATH", "TCL_LIBRARY", "TK_LIBRARY"):
+            env.pop(k, None)
+    return env
+
+
+def _find_existing_desktop_lnk(project_name, keywords=None):
+    """Retorna o caminho do atalho .lnk existente na Área de Trabalho, ou None se não existir."""
+    found = find_desktop_shortcut(project_name, keywords)
+    if found and found.lower().endswith(".lnk"):
+        return found
+    return None
+
+
+def install_or_update_package(project_id, project_name, downloaded_file_path, version_tag, create_shortcut=None, keywords=None):
     r"""
     Instala ou atualiza o pacote automaticamente:
     - Descompacta o .zip dentro de %LOCALAPPDATA%\EmpresaApps\{project_id}
@@ -343,52 +562,151 @@ def install_or_update_package(project_id, project_name, downloaded_file_path, ve
     install_dir = get_project_install_dir(project_id)
     os.makedirs(install_dir, exist_ok=True)
 
-    # Encerra processos do projeto caso estejam abertos para liberar arquivos
-    for proc_name in [f"{project_id}.exe", f"{project_name}.exe", "dashboard_inventario.exe", "levantamento_diario.exe", "dashboard_financeiro.exe", "dashboard_vendas.exe"]:
+    # Coleta nomes de processos para encerrar antes de sobrescrever
+    proc_names = {
+        f"{project_id}.exe",
+        f"{_sanitize_filename(project_name)}.exe",
+        "dashboard_inventario.exe",
+        "levantamento_diario.exe",
+        "LEVANTAMENTO_DIARIO.exe",
+        "dashboard_financeiro.exe",
+        "dashboard_vendas.exe",
+    }
+    v_file = get_version_file_path(project_id)
+    if os.path.exists(v_file):
         try:
-            subprocess.run(f'taskkill /f /im "{proc_name}"', shell=True, capture_output=True)
+            with open(v_file, "r", encoding="utf-8") as f:
+                prev_exe = json.load(f).get("exe_path", "")
+                if prev_exe:
+                    proc_names.add(os.path.basename(prev_exe))
         except Exception:
             pass
 
+    if sys.platform == "win32":
+        for proc_name in proc_names:
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/IM", proc_name],
+                    capture_output=True,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+            except Exception:
+                pass
+
     main_exe = None
 
-    if downloaded_file_path.lower().endswith(".zip"):
-        # Descompacta o arquivo zip
-        with zipfile.ZipFile(downloaded_file_path, 'r') as zip_ref:
-            zip_ref.extractall(install_dir)
+    try:
+        if downloaded_file_path.lower().endswith(".zip"):
+            install_dir_abs = os.path.abspath(install_dir)
+            with zipfile.ZipFile(downloaded_file_path, 'r') as zip_ref:
+                # Valida contra Zip Slip (path traversal)
+                for member in zip_ref.infolist():
+                    target_path = os.path.abspath(os.path.join(install_dir_abs, member.filename))
+                    if os.path.commonpath([install_dir_abs, target_path]) != install_dir_abs:
+                        return False, f"Arquivo compactado inválido (caminho inseguro: {member.filename})."
+                zip_ref.extractall(install_dir_abs)
 
-        # Procura o executável principal na pasta
-        exe_files = []
-        for root, _, files in os.walk(install_dir):
-            for f in files:
-                if f.lower().endswith(".exe") and not f.lower().startswith("uninstall"):
-                    exe_files.append(os.path.join(root, f))
+            # Procura o executável principal na pasta (ignorando instaladores/desinstaladores)
+            exe_files = []
+            for root, _, files in os.walk(install_dir_abs):
+                for f in files:
+                    fl = f.lower()
+                    if fl.endswith(".exe") and not any(
+                        bad in fl for bad in ("uninstall", "instalar", "instalador", "setup")
+                    ):
+                        exe_files.append(os.path.join(root, f))
 
-        if exe_files:
-            # Prefere o executável com nome parecido ao projeto ou o maior
-            exe_files.sort(key=lambda x: os.path.getsize(x), reverse=True)
-            main_exe = exe_files[0]
-    elif downloaded_file_path.lower().endswith(".exe"):
-        dest_exe = os.path.join(install_dir, f"{project_name}.exe")
-        shutil.copy2(downloaded_file_path, dest_exe)
-        main_exe = dest_exe
+            if exe_files:
+                # Prefere o executável principal dentro de app/ (ex: LevantamentoDiario_v2.2.zip) ou o maior .exe
+                exe_files.sort(
+                    key=lambda x: (
+                        os.path.basename(x).lower() == "levantamento_diario.exe",
+                        os.path.getsize(x),
+                    ),
+                    reverse=True,
+                )
+                main_exe = exe_files[0]
+            else:
+                return False, "Nenhum executável (.exe) foi encontrado dentro do pacote .zip."
+
+            # Remove eventual cópia antiga do INSTALAR.exe que possa ter sido salva por versões anteriores
+            if project_id == "producao":
+                old_inst_copy = os.path.join(install_dir_abs, f"{_sanitize_filename(project_name)}.exe")
+                if os.path.exists(old_inst_copy) and os.path.abspath(old_inst_copy) != os.path.abspath(main_exe):
+                    try:
+                        os.remove(old_inst_copy)
+                    except Exception:
+                        pass
+        elif downloaded_file_path.lower().endswith(".exe"):
+            safe_exe_name = f"{_sanitize_filename(project_name)}.exe"
+            dest_exe = os.path.join(install_dir, safe_exe_name)
+            shutil.copy2(downloaded_file_path, dest_exe)
+            main_exe = dest_exe
+            if project_id == "producao" and "instalar" in os.path.basename(downloaded_file_path).lower():
+                installed_app = _get_producao_installed_exe()
+                legacy_app = os.path.join(install_dir, "levantamento_diario.exe")
+                # Somente executa instalador silencioso quando o asset for realmente o INSTALAR.exe
+                _run_producao_installer(dest_exe, install_dir)
+                if os.path.exists(installed_app):
+                    main_exe = installed_app
+                elif os.path.exists(legacy_app):
+                    main_exe = legacy_app
+        else:
+            return False, f"Formato de pacote não suportado: {os.path.basename(downloaded_file_path)}"
+    except Exception as e:
+        return False, f"Erro ao instalar pacote: {e}"
 
     # Atualiza o arquivo de versão
     write_installed_version(project_id, version_tag, main_exe or "")
 
-    # Cria atalho na Área de Trabalho se encontrou executável
+    # Gerenciamento inteligente de atalho na Área de Trabalho:
+    # - create_shortcut=True  -> primeira instalação, usuário aceitou criar o atalho
+    # - create_shortcut=False -> primeira instalação, usuário recusou criar o atalho
+    # - create_shortcut=None  -> atualização: só atualiza se já existir .lnk; nunca cria novo
+    shortcut_status = "none"
     if main_exe:
-        create_desktop_shortcut(main_exe, project_name)
+        if create_shortcut is True:
+            create_desktop_shortcut(main_exe, project_name)
+            refresh_windows_icon_cache()
+            shortcut_status = "created"
+        elif create_shortcut is None:
+            existing_lnk = _find_existing_desktop_lnk(project_name, keywords)
+            if existing_lnk:
+                lnk_name = os.path.splitext(os.path.basename(existing_lnk))[0]
+                create_desktop_shortcut(main_exe, lnk_name)
+                refresh_windows_icon_cache()
+                shortcut_status = "updated"
 
     return True, main_exe
 
 def launch_project(project_id, project_name, keywords=None, fallback_exe=None):
     r"""
     Executa o programa:
-    1. Tenta o atalho da Área de Trabalho
-    2. Tenta o executável registrado em %LOCALAPPDATA%\EmpresaApps\{project_id}
-    3. Tenta o fallback_exe se configurado.
+    1. Para 'producao', prioriza o executável real se já estiver instalado
+    2. Tenta o atalho da Área de Trabalho
+    3. Tenta o executável registrado em %LOCALAPPDATA%\EmpresaApps\{project_id}
+    4. Tenta o fallback_exe se configurado.
     """
+    if project_id == "producao":
+        # Prioriza o executável real extraído do pacote oficial (Apps/producao/app/LEVANTAMENTO_DIARIO.exe)
+        app_sub_exe = os.path.join(get_project_install_dir(project_id), "app", "LEVANTAMENTO_DIARIO.exe")
+        if os.path.exists(app_sub_exe):
+            try:
+                subprocess.Popen([app_sub_exe], cwd=os.path.dirname(app_sub_exe), shell=False)
+                return True, f"Iniciando: {app_sub_exe}"
+            except Exception as e:
+                print(f"Erro ao abrir executável de produção: {e}")
+
+        installed_app = _get_producao_installed_exe()
+        if os.path.exists(installed_app):
+            try:
+                subprocess.Popen([installed_app], cwd=os.path.dirname(installed_app), shell=False)
+                return True, f"Iniciando: {installed_app}"
+            except Exception as e:
+                print(f"Erro ao abrir executável de produção: {e}")
+
+        return False, "O Levantamento Diário de Produção precisa ser reinstalado para baixar o pacote completo (zip)."
+
     # 1. Checa atalho na Área de Trabalho
     shortcut = find_desktop_shortcut(project_name, keywords)
     if shortcut and os.path.exists(shortcut):
@@ -431,10 +749,20 @@ def apply_launcher_update(downloaded_file_path, version_tag):
 
     # 1. Extrai o executável se o arquivo baixado for .zip
     new_exe_path = None
+    temp_extract = None
     if downloaded_file_path.lower().endswith(".zip"):
         temp_extract = tempfile.mkdtemp(prefix="nordestina_upd_")
-        with zipfile.ZipFile(downloaded_file_path, 'r') as zip_ref:
-            zip_ref.extractall(temp_extract)
+        try:
+            with zipfile.ZipFile(downloaded_file_path, 'r') as zip_ref:
+                for member in zip_ref.infolist():
+                    target_path = os.path.abspath(os.path.join(temp_extract, member.filename))
+                    if os.path.commonpath([os.path.abspath(temp_extract), target_path]) != os.path.abspath(temp_extract):
+                        shutil.rmtree(temp_extract, ignore_errors=True)
+                        return False, "Pacote .zip inválido (caminho inseguro)."
+                zip_ref.extractall(temp_extract)
+        except Exception as e:
+            shutil.rmtree(temp_extract, ignore_errors=True)
+            return False, f"Erro ao descompactar atualização: {e}"
 
         candidates = []
         for root, _, files in os.walk(temp_extract):
@@ -443,13 +771,22 @@ def apply_launcher_update(downloaded_file_path, version_tag):
                     candidates.append(os.path.join(root, f))
         
         if candidates:
-            # Prefere arquivo com nome Nordestina ou o maior .exe
-            candidates.sort(key=lambda x: (("nordestina" in os.path.basename(x).lower()), os.path.getsize(x)), reverse=True)
+            # Prefere arquivo com nome Nordestina (não setup) ou o maior .exe
+            candidates.sort(
+                key=lambda x: (
+                    ("nordestina" in os.path.basename(x).lower()),
+                    ("setup" not in os.path.basename(x).lower()),
+                    os.path.getsize(x),
+                ),
+                reverse=True,
+            )
             new_exe_path = candidates[0]
     elif downloaded_file_path.lower().endswith(".exe"):
         new_exe_path = downloaded_file_path
 
-    if not new_exe_path or not os.path.exists(new_exe_path):
+    if not new_exe_path or not os.path.exists(new_exe_path) or os.path.getsize(new_exe_path) == 0:
+        if temp_extract:
+            shutil.rmtree(temp_extract, ignore_errors=True)
         return False, "Nenhum executável válido foi encontrado no pacote baixado."
 
     # 2. Se estiver rodando como executável compilado (.exe)
@@ -457,15 +794,18 @@ def apply_launcher_update(downloaded_file_path, version_tag):
         current_exe = sys.executable
         pid = os.getpid()
         updater_bat = os.path.join(tempfile.gettempdir(), f"updater_suite_{pid}.bat")
+        cleanup_line = f'rmdir /s /q "{temp_extract}" > nul 2>&1' if temp_extract else ''
         
-        # Script em lote desacoplado e silencioso: força encerramento de .old e instância atual, sobrescreve e relança
+        # Script em lote desacoplado e silencioso: força encerramento da instância atual, sobrescreve e relança
         bat_script = f"""@echo off
 chcp 65001 > nul
 
 set "TARGET_EXE={current_exe}"
 set "NEW_EXE={new_exe_path}"
 set "APP_PID={pid}"
+set "LOG_FILE=%TEMP%\\nordestina_update.log"
 
+echo [%DATE% %TIME%] Iniciando atualizacao para {version_tag} >> "%LOG_FILE%"
 ping -n 3 127.0.0.1 > nul
 taskkill /F /PID %APP_PID% > nul 2>&1
 taskkill /F /IM NordestinaAppSuite.exe.old > nul 2>&1
@@ -476,12 +816,30 @@ set /a TENT=0
 set /a TENT+=1
 copy /y "%NEW_EXE%" "%TARGET_EXE%" > nul 2>&1
 if errorlevel 1 (
-    if %TENT% GEQ 15 goto END_UPD
+    if %TENT% GEQ 15 (
+        echo [%DATE% %TIME%] ERRO: falha ao copiar novo executavel apos 15 tentativas >> "%LOG_FILE%"
+        goto END_UPD
+    )
     ping -n 2 127.0.0.1 > nul
     goto REPLACE_LOOP
 )
 
+echo [%DATE% %TIME%] Atualizacao aplicada com sucesso >> "%LOG_FILE%"
 del /f /q "%NEW_EXE%" > nul 2>&1
+{cleanup_line}
+
+REM Limpa variáveis do PyInstaller para não carregar DLL do _MEI antigo que está sendo apagado
+set "_MEIPASS="
+set "_MEIPASS2="
+set "_PYI_APPLICATION_HOME_DIR="
+set "_PYI_ARCHIVE_FILE="
+set "_PYI_PARENT_PROCESS_LEVEL="
+set "_PYI_SPLASH_IPC="
+set "PYTHONHOME="
+set "PYTHONPATH="
+set "TCL_LIBRARY="
+set "TK_LIBRARY="
+ping -n 3 127.0.0.1 > nul
 
 start "" "%TARGET_EXE%"
 
@@ -489,13 +847,13 @@ start "" "%TARGET_EXE%"
 (goto) 2>nul & del "%~f0"
 """
         try:
-            with open(updater_bat, "w", encoding="utf-8") as f:
+            with open(updater_bat, "w", encoding="utf-8", newline="\r\n") as f:
                 f.write(bat_script)
 
-            CREATE_NO_WINDOW = 0x08000000
             subprocess.Popen(
                 ["cmd.exe", "/c", updater_bat],
-                creationflags=CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                env=_get_clean_env_for_relaunch(),
+                creationflags=CREATE_NO_WINDOW,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -513,6 +871,8 @@ start "" "%TARGET_EXE%"
         target_dist_exe = os.path.join(dist_dir, "NordestinaAppSuite.exe")
         try:
             shutil.copy2(new_exe_path, target_dist_exe)
+            if temp_extract:
+                shutil.rmtree(temp_extract, ignore_errors=True)
             install_launcher_desktop_shortcut()
             return True, f"Executável compilado em '{target_dist_exe}' atualizado para {version_tag} com sucesso!"
         except Exception as e:

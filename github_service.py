@@ -1,6 +1,6 @@
 import re
+import os
 import requests
-import json
 
 def parse_version(v_str):
     """
@@ -73,6 +73,12 @@ def get_latest_release(repo, token=None):
                 "error": "Token do GitHub inválido ou sem permissão para repositório privado.",
                 "status_code": 401
             }
+        elif response.status_code == 403:
+            return {
+                "success": False,
+                "error": "Acesso negado ou limite de requisições da API do GitHub atingido (HTTP 403).",
+                "status_code": 403
+            }
         else:
             return {
                 "success": False,
@@ -86,40 +92,90 @@ def get_latest_release(repo, token=None):
             "status_code": None
         }
 
-def find_asset_for_download(assets, preferred_name=None):
+def find_asset_for_download(assets, preferred_name=None, exclude_setup=False):
     """
     Identifica o melhor asset para download (.exe ou .zip).
     Prioriza correspondência de nome ou extensões executáveis.
+    Quando exclude_setup=True, evita selecionar instaladores (*setup*, *instalador*).
     """
     if not assets:
         return None
 
-    # 1. Procura por nome preferido
+    def _is_setup(name_lower):
+        return any(k in name_lower for k in ("setup", "instalador", "installer", "instalar"))
+
+    pool = assets
+    if exclude_setup:
+        non_setup = [a for a in assets if not _is_setup(a.get("name", "").lower())]
+        if non_setup:
+            pool = non_setup
+
+    # 1. Procura por nome preferido (prioriza correspondência exata antes de substring)
     if preferred_name:
         pref = preferred_name.lower().replace(" ", "").replace("-", "").replace("_", "")
-        for a in assets:
+        for a in pool:
+            a_name = a.get("name", "").lower().replace(" ", "").replace("-", "").replace("_", "")
+            base_name = os.path.splitext(a_name)[0]
+            if base_name == pref and a_name.endswith((".exe", ".zip")):
+                return a
+        for a in pool:
             a_name = a.get("name", "").lower().replace(" ", "").replace("-", "").replace("_", "")
             if pref in a_name and a_name.endswith((".exe", ".zip")):
                 return a
 
     # 2. Prioriza .exe
-    for a in assets:
+    for a in pool:
         if a.get("name", "").lower().endswith(".exe"):
             return a
 
     # 3. Prioriza .zip
-    for a in assets:
+    for a in pool:
         if a.get("name", "").lower().endswith(".zip"):
             return a
 
     # 4. Retorna o primeiro asset disponível
-    return assets[0] if assets else None
+    return pool[0] if pool else None
+
+def find_split_assets(assets, preferred_name=None, exclude_setup=True):
+    """
+    Separa os assets de uma release entre:
+    - 'app': pacote leve de código/executável (sem banco estático)
+    - 'db': pacote compactado do banco de dados estático (.db.xz, .tar.xz, *_db_*.zip)
+    Usado por CIC e MySoft para baixar o banco apenas na primeira instalação.
+    """
+    if not assets:
+        return {"app": None, "db": None}
+
+    def _is_db_asset(name_lower):
+        return (
+            name_lower.endswith((".db.xz", ".tar.xz", ".sqlite.xz", ".xz"))
+            or ("_db_" in name_lower)
+            or ("_data_" in name_lower)
+            or ("banco" in name_lower and name_lower.endswith(".zip"))
+        )
+
+    db_assets = [a for a in assets if _is_db_asset(a.get("name", "").lower())]
+    app_assets = [a for a in assets if not _is_db_asset(a.get("name", "").lower())]
+
+    db_asset = db_assets[0] if db_assets else None
+    app_asset = find_asset_for_download(
+        app_assets,
+        preferred_name=preferred_name,
+        exclude_setup=exclude_setup,
+    ) if app_assets else None
+
+    return {"app": app_asset, "db": db_asset}
+
 
 def download_release_asset(asset_url, destination_path, token=None, progress_callback=None):
     """
     Baixa um asset (arquivo .exe ou .zip) de uma Release do GitHub.
     Suporta repositórios públicos e privados (com tratamento de redirect seguro).
+    Remove o arquivo parcial em caso de falha para evitar executáveis corrompidos.
     """
+    if not asset_url:
+        return False, "URL de download inválida."
+
     headers = {
         "Accept": "application/octet-stream",
         "User-Agent": "Nordestina-App-Suite"
@@ -127,30 +183,47 @@ def download_release_asset(asset_url, destination_path, token=None, progress_cal
     if token and str(token).strip():
         headers["Authorization"] = f"Bearer {str(token).strip()}"
 
+    part_path = destination_path + ".part"
     try:
-        session = requests.Session()
-        response = session.get(asset_url, headers=headers, stream=True, timeout=90, allow_redirects=True)
-        response.raise_for_status()
+        dest_dir = os.path.dirname(destination_path)
+        if dest_dir:
+            os.makedirs(dest_dir, exist_ok=True)
 
-        total_size = int(response.headers.get("content-length", 0))
-        downloaded = 0
+        with requests.Session() as session:
+            with session.get(asset_url, headers=headers, stream=True, timeout=90, allow_redirects=True) as response:
+                response.raise_for_status()
 
-        with open(destination_path, "wb") as f:
-            for chunk in response.iter_content(chunk_size=32768):
-                if chunk:
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if progress_callback and total_size > 0:
-                        fraction = downloaded / total_size
-                        try:
-                            progress_callback(fraction, downloaded, total_size)
-                        except TypeError:
-                            progress_callback(fraction)
-                    elif progress_callback:
-                        progress_callback(0.5, downloaded, total_size)
+                total_size = int(response.headers.get("content-length", 0))
+                downloaded = 0
 
+                with open(part_path, "wb") as f:
+                    for chunk in response.iter_content(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
+                            downloaded += len(chunk)
+                            if progress_callback and total_size > 0:
+                                fraction = min(1.0, downloaded / total_size)
+                                try:
+                                    progress_callback(fraction, downloaded, total_size)
+                                except TypeError:
+                                    progress_callback(fraction)
+                            elif progress_callback:
+                                try:
+                                    progress_callback(0.5, downloaded, 0)
+                                except TypeError:
+                                    progress_callback(0.5)
+
+        if downloaded == 0:
+            raise ValueError("O arquivo baixado está vazio (0 bytes).")
+
+        os.replace(part_path, destination_path)
         return True, "Download concluído com sucesso."
     except Exception as e:
+        try:
+            if os.path.exists(part_path):
+                os.remove(part_path)
+        except Exception:
+            pass
         return False, f"Erro ao baixar arquivo: {e}"
 
 def fetch_remote_catalog(repo, token=None):
